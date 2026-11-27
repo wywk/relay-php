@@ -54,18 +54,7 @@ echo $response->content;
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
-## 第一个周末的 MVP 范围
 
-只做上面这些，别贪多：
-
-- [x] OpenAI 兼容 provider
-- [x] 重试 + 降级链
-- [x] 结构化日志 + usage
-- [x] 单元测试（重试、降级、解析）
-- [ ] 流式输出（`stream: true` 的 SSE 解析）
-- [ ] 结构化输出（JSON Schema 约束）
-- [ ] 第二个 provider 适配器（Anthropic 原生协议）
-- [ ] Laravel / Symfony 的 service provider 桥接
 
 ## 开发
 
