@@ -1,0 +1,63 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay\Providers;
+
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\GuzzleException;
+use Relay\Contracts\Provider;
+use Relay\DTO\ChatRequest;
+use Relay\DTO\ChatResponse;
+use Relay\Exceptions\ProviderException;
+
+/**
+ * Talks to any provider that exposes an OpenAI-compatible /chat/completions endpoint.
+ * Covers OpenAI, DeepSeek, Qwen (DashScope), Moonshot, Zhipu and most self-hosted runtimes.
+ */
+final class OpenAICompatibleProvider implements Provider
+{
+    public function __construct(
+        private readonly string $name,
+        private readonly string $apiKey,
+        private readonly string $baseUri,
+        private readonly ClientInterface $client,
+    ) {}
+
+    public function name(): string
+    {
+        return $this->name;
+    }
+
+    public function chat(ChatRequest $request): ChatResponse
+    {
+        try {
+            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/chat/completions', [
+                'json' => $request->toArray(),
+                'headers' => [
+                    'Authorization' => 'Bearer '.$this->apiKey,
+                    'Accept' => 'application/json',
+                ],
+            ]);
+        } catch (GuzzleException $e) {
+            throw new ProviderException(
+                sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
+                previous: $e,
+            );
+        }
+
+        $status = $response->getStatusCode();
+        $body = (string) $response->getBody();
+
+        if ($status < 200 || $status >= 300) {
+            throw new ProviderException(sprintf('[%s] HTTP %d: %s', $this->name, $status, $body), $status);
+        }
+
+        $data = json_decode($body, true);
+        if (! is_array($data)) {
+            throw new ProviderException(sprintf('[%s] invalid JSON response', $this->name));
+        }
+
+        return ChatResponse::fromOpenAIArray($data, $this->name);
+    }
+}
