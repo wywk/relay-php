@@ -7,8 +7,10 @@ namespace Relay;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
+use Relay\Contracts\Provider as ProviderContract;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
+use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
 
 /**
@@ -20,6 +22,7 @@ use Relay\Providers\OpenAICompatibleProvider;
  *     'providers' => [
  *         ['name' => 'deepseek', 'api_key' => '...', 'base_uri' => 'https://api.deepseek.com/v1'],
  *         ['name' => 'qwen', 'api_key' => '...', 'base_uri' => '...', 'client' => ?ClientInterface],
+ *         ['name' => 'claude', 'type' => 'anthropic', 'api_key' => '...', 'base_uri' => 'https://api.anthropic.com/v1'],
  *     ],
  *     'chain' => ['deepseek', 'qwen'],        // optional, defaults to providers order
  *     'max_retries' => 2,
@@ -116,7 +119,7 @@ final class RelayFactory
      * @param mixed $item
      * @param array<string, mixed> $config
      */
-    private static function buildProvider($item, int $index, array $config): OpenAICompatibleProvider
+    private static function buildProvider($item, int $index, array $config): ProviderContract
     {
         if (! is_array($item)) {
             throw new RelayException(sprintf('Relay config error: providers[%d] must be an array.', $index));
@@ -137,6 +140,16 @@ final class RelayFactory
                 'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
             ]);
 
-        return new OpenAICompatibleProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+        $type = isset($item['type']) && is_string($item['type']) ? $item['type'] : 'openai';
+        if ($type === 'anthropic') {
+            return new AnthropicProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+        }
+        if ($type === 'openai') {
+            return new OpenAICompatibleProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+        }
+
+        throw new RelayException(
+            sprintf('Relay config error: providers[%d] has an unknown type "%s" (expected "openai" or "anthropic").', $index, $type)
+        );
     }
 }

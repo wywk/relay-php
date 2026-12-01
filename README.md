@@ -25,26 +25,32 @@ composer require relay-php/relay
 use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
+use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Relay;
 
 $http = new Client(['timeout' => 30]);
 
-$relay = (new Relay(maxRetries: 2, retryDelayMs: 300))
+$relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
-        'deepseek', getenv('DEEPSEEK_API_KEY'), 'https://api.deepseek.com/v1', $http,
+        'deepseek', getenv('DEEPSEEK_API_KEY'), 'https://api.deepseek.com/v1', $http
     ))
     ->addProvider(new OpenAICompatibleProvider(
-        'qwen', getenv('DASHSCOPE_API_KEY'), 'https://dashscope.aliyuncs.com/compatible-mode/v1', $http,
+        'qwen', getenv('DASHSCOPE_API_KEY'), 'https://dashscope.aliyuncs.com/compatible-mode/v1', $http
+    ))
+    ->addProvider(new AnthropicProvider(
+        'claude', getenv('ANTHROPIC_API_KEY'), 'https://api.anthropic.com/v1', $http
     ));
 
 $response = $relay->chat(
-    ['deepseek', 'qwen'], // 按优先级降级
+    ['deepseek', 'qwen', 'claude'], // 按优先级降级，跨协议混排
     new ChatRequest('deepseek-chat', [Message::user('你好')]),
 );
 
 echo $response->content;
 ```
+
+协议差异（`x-api-key` 认证、顶层 system、content blocks、SSE 事件）由 provider 层映射掉，编排层只认 `Provider` 接口。
 
 ## 流式输出
 
@@ -70,7 +76,7 @@ foreach ($relay->stream(
 
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
-- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
+- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
@@ -186,7 +192,7 @@ relay:
 $relay = Relay\RelayFactory::fromArray([
     'providers' => [
         ['name' => 'deepseek', 'api_key' => $key, 'base_uri' => 'https://api.deepseek.com/v1'],
-        ['name' => 'qwen', 'api_key' => $key2, 'base_uri' => '...'],
+        ['name' => 'claude', 'type' => 'anthropic', 'api_key' => $key2, 'base_uri' => 'https://api.anthropic.com/v1'],
     ],
     'failure_threshold' => 3,
 ]);

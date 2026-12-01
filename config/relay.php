@@ -16,6 +16,13 @@ return [
             'api_key' => env('DASHSCOPE_API_KEY', ''),
             'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1',
         ],
+        // Anthropic Claude (protocol mapped by Relay\Providers\AnthropicProvider):
+        // [
+        //     'name' => 'claude',
+        //     'type' => 'anthropic',
+        //     'api_key' => env('ANTHROPIC_API_KEY', ''),
+        //     'base_uri' => 'https://api.anthropic.com/v1',
+        // ],
     ],
 
     // Explicit chain; defaults to the provider order above.

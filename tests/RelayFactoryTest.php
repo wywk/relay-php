@@ -129,6 +129,43 @@ final class RelayFactoryTest extends TestCase
         self::assertSame(0, $fallbackCalls, 'retry succeeded, no fall-through');
     }
 
+    public function testAnthropicProviderTypeIsBuiltAndInteroperates(): void
+    {
+        $anthropicMock = new MockHandler([
+            new Response(200, [], json_encode([
+                'id' => 'msg_9',
+                'model' => 'claude-3-5-haiku',
+                'content' => [['type' => 'text', 'text' => 'hi from claude']],
+                'usage' => ['input_tokens' => 4, 'output_tokens' => 3],
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        $config = [
+            'providers' => [
+                ['name' => 'claude', 'type' => 'anthropic', 'api_key' => 'k', 'base_uri' => 'https://api.anthropic.com/v1', 'client' => new Client(['handler' => HandlerStack::create($anthropicMock)])],
+            ],
+        ];
+
+        $relay = RelayFactory::fromArray($config);
+        $response = $relay->chat(['claude'], new ChatRequest('claude-3-5-haiku', [RelayFactory::userMessage('hi')]));
+
+        self::assertSame('hi from claude', $response->content);
+        self::assertSame('claude', $response->provider);
+        self::assertSame(7, $response->usage !== null ? $response->usage->totalTokens : null);
+    }
+
+    public function testUnknownProviderTypeThrows(): void
+    {
+        $this->expectException(RelayException::class);
+        $this->expectExceptionMessage('unknown type "anthroipc"');
+
+        RelayFactory::fromArray([
+            'providers' => [
+                ['name' => 'claude', 'type' => 'anthroipc', 'api_key' => 'k', 'base_uri' => 'https://api.anthropic.com/v1'],
+            ],
+        ]);
+    }
+
     public function testCircuitBreakerConfigIsApplied(): void
     {
         $mock = new MockHandler([
