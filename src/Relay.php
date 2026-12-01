@@ -9,7 +9,10 @@ use Psr\Log\NullLogger;
 use Relay\Contracts\Provider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
+use Relay\DTO\JsonSchema;
 use Relay\Exceptions\RelayException;
+use Relay\Exceptions\SchemaViolationException;
+use Relay\StructuredOutput;
 
 /**
  * Framework-agnostic LLM gateway with retries, fallback chains,
@@ -247,6 +250,118 @@ final class Relay
         }
 
         throw new RelayException('All providers failed before streaming started.', 0, $lastError);
+    }
+
+    /**
+     * Structured-output variant of {@see chat()}.
+     *
+     * Sends the request with `response_format: json_schema`, then decodes and
+     * validates the response against the schema. A schema violation or invalid
+     * JSON counts as a normal failure: the model is retried / the chain falls
+     * through to the next provider, exactly like a network error.
+     *
+     * @param  list<string>  $chain  provider names in priority order
+     * @param  array<string, mixed>  $schema  raw JSON Schema (object form)
+     * @return array<string, mixed> the validated, decoded JSON payload
+     */
+    public function chatJson(array $chain, ChatRequest $request, array $schema): array
+    {
+        if ($request->jsonSchema === null) {
+            $request = $this->withJsonSchema($request, $schema);
+        }
+
+        $lastError = null;
+        $attemptedAny = false;
+
+        foreach ($chain as $name) {
+            $provider = $this->providers[$name] ?? null;
+            if ($provider === null) {
+                throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
+            }
+
+            $breaker = $this->breakerFor($name);
+            if ($breaker !== null && ! $breaker->allows()) {
+                $this->logger->warning('relay.circuit.skip', [
+                    'provider' => $name,
+                    'model' => $request->model,
+                ]);
+                continue;
+            }
+            $attemptedAny = true;
+
+            for ($attempt = 0; $attempt <= $this->maxRetries; $attempt++) {
+                $startedAt = microtime(true);
+
+                try {
+                    $response = $provider->chat($request);
+                    $data = StructuredOutput::decode($response, $schema);
+
+                    if ($breaker !== null) {
+                        $breaker->recordSuccess();
+                    }
+                    $this->logger->info('relay.chat_json.ok', [
+                        'provider' => $name,
+                        'model' => $request->model,
+                        'attempt' => $attempt + 1,
+                        'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                        'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
+                    ]);
+
+                    return $data;
+                } catch (\Throwable $e) {
+                    $lastError = $e;
+                    if ($breaker !== null) {
+                        if ($breaker->recordFailure()) {
+                            $this->logger->error('relay.circuit.open', [
+                                'provider' => $name,
+                                'failures' => $this->failureThreshold,
+                                'reset_timeout_ms' => $this->resetTimeoutMs,
+                            ]);
+                        }
+                        if ($breaker->isOpen()) {
+                            break;
+                        }
+                    }
+                    $this->logger->warning('relay.chat_json.retry', [
+                        'provider' => $name,
+                        'attempt' => $attempt + 1,
+                        'error' => $e->getMessage(),
+                        'schema_violation' => $e instanceof SchemaViolationException,
+                    ]);
+
+                    if ($attempt < $this->maxRetries && $this->retryDelayMs > 0) {
+                        usleep($this->retryDelayMs * 1000);
+                    }
+                }
+            }
+        }
+
+        if (! $attemptedAny) {
+            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+        }
+
+        throw new RelayException(
+            'All providers failed to produce schema-valid JSON.',
+            0,
+            $lastError
+        );
+    }
+
+    /**
+     * Return a copy of the request with the JSON Schema attached (requests are treated as immutable).
+     *
+     * @param  array<string, mixed>  $schema
+     */
+    private function withJsonSchema(ChatRequest $request, array $schema): ChatRequest
+    {
+        return new ChatRequest(
+            $request->model,
+            $request->messages,
+            $request->temperature,
+            $request->maxTokens,
+            $request->extra,
+            new JsonSchema('response', $schema)
+        );
     }
 
     /**

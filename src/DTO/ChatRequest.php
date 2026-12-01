@@ -21,6 +21,9 @@ final class ChatRequest
     /** @var array<string, mixed>|null */
     public ?array $extra;
 
+    /** @var JsonSchema|null */
+    public ?JsonSchema $jsonSchema;
+
     /**
      * @param list<Message> $messages
      * @param array<string, mixed>|null $extra
@@ -30,13 +33,15 @@ final class ChatRequest
         array $messages,
         ?float $temperature = null,
         ?int $maxTokens = null,
-        ?array $extra = null
+        ?array $extra = null,
+        ?JsonSchema $jsonSchema = null
     ) {
         $this->model = $model;
         $this->messages = $messages;
         $this->temperature = $temperature;
         $this->maxTokens = $maxTokens;
         $this->extra = $extra;
+        $this->jsonSchema = $jsonSchema;
     }
 
     public function toArray(): array
@@ -53,6 +58,9 @@ final class ChatRequest
         }
         if ($this->maxTokens !== null) {
             $payload['max_tokens'] = $this->maxTokens;
+        }
+        if ($this->jsonSchema !== null) {
+            $payload['response_format'] = $this->jsonSchema->toResponseFormat();
         }
 
         return array_replace($payload, $this->extra ?? []);

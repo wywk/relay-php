@@ -74,6 +74,7 @@ foreach ($relay->stream(
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
+- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -88,6 +89,34 @@ $relay = new Relay(2, 300, $psr3Logger, 3, 60000);
 ```
 
 状态流转：`closed → open（冷却中）→ half-open（试探）→ closed / 重新 open`。对应日志事件：`relay.circuit.open`（熔断打开）、`relay.circuit.skip`（跳过被熔断的 provider）。整条降级链全被熔断时抛 `All providers in the chain are currently circuit-broken.`，不会发起任何网络请求。注意：熔断打开（含试探失败重新打开）会立即终止当前 provider 的剩余重试。
+
+## 结构化输出（JSON Schema）
+
+`chatJson()` 用 JSON Schema 约束模型输出：请求自动带上 `response_format: json_schema`（OpenAI、DeepSeek、通义、vLLM 等均支持），响应做客户端校验（type / required / properties / enum / items，递归）。校验失败或非法 JSON 与网络错误同等对待——自动重试、自动切下一个 provider：
+
+```php
+use Relay\DTO\JsonSchema;
+
+$schema = [
+    'type' => 'object',
+    'properties' => [
+        'name' => ['type' => 'string'],
+        'age'  => ['type' => 'integer'],
+        'role' => ['type' => 'string', 'enum' => ['admin', 'member']],
+    ],
+    'required' => ['name', 'age'],
+];
+
+// 返回校验通过的数组；模型连续吐坏 JSON 会抛 RelayException
+$data = $relay->chatJson(['deepseek', 'qwen'], $request, $schema);
+echo $data['name'];
+
+// 想复用同一个 ChatRequest，也可以把 schema 直接挂在请求上：
+$request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, null,
+    new JsonSchema('user_profile', $schema));
+```
+
+校验失败的重试会在日志里输出 `relay.chat_json.retry` 事件，带 `schema_violation: true`，方便监控模型质量。
 
 ## ThinkPHP 集成（6.x / 8.x）
 
