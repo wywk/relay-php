@@ -1,5 +1,10 @@
 # Relay
 
+[![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
+[![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
+[![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
+[![License](https://img.shields.io/packagist/l/relay-php/relay)](./LICENSE)
+
 框架无关的生产级 LLM 网关客户端。为 PHP 后台服务设计：国内模型优先，内置重试、降级链和结构化日志。
 
 ## 为什么做这个

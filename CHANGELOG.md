@@ -1,0 +1,127 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/),
+and this project adheres to [Semantic Versioning](https://semver.org/).
+
+## [1.0.0] - 2026-12-01
+
+Stable API declaration. Public API is frozen: `Relay`, `RelayFactory`, the
+`Provider` contract, all DTOs, `StructuredOutput`, `CircuitBreaker`, both
+providers and the framework bridges. Breaking changes only in 2.0; new
+features ship as optional parameters or new classes.
+
+Scope boundary: this library does request orchestration only — no billing,
+quotas or audit logic. Business logic belongs in the app via event hooks.
+
+## [0.8.0] - 2026-12-01
+
+### Added
+
+- **Anthropic provider** (`AnthropicProvider`): Messages API protocol mapping
+  (`x-api-key` auth, top-level `system`, required `max_tokens` with 4096
+  default, content blocks joined, usage token mapping) and Anthropic SSE
+  event parsing (`message_start` / `content_block_delta` / `message_delta`).
+- Cross-protocol fallback: Anthropic and OpenAI-compatible providers
+  interoperate in one retry / fallback chain (`chat` + `stream`).
+- `RelayFactory`: provider config accepts `'type' => 'anthropic'`; unknown
+  types throw.
+
+## [0.7.0] - 2026-12-01
+
+### Added
+
+- **Framework-agnostic `RelayFactory`**: builds a Relay from a plain array
+  config (providers, chain, retries, circuit breaker, timeout, hooks,
+  logger).
+- **Laravel bridge** (`RelayServiceProvider` + `RelayFacade`): auto-discovered
+  via composer `extra.laravel.providers`, config published with
+  `vendor:publish --tag=relay-config`, singleton `app('relay')`.
+- **Symfony bridge** (`RelayBundle` + `RelayExtension`): factory service
+  registered from `config/packages/relay.yaml` as `Relay\Relay` (alias
+  `relay`), with a config validation tree.
+- Framework dependencies (`illuminate/support`, `symfony/http-kernel`,
+  `symfony/dependency-injection`, `symfony/config`) are `suggest`-only.
+- Default config template `config/relay.php`.
+
+## [0.6.0] - 2026-12-01
+
+### Added
+
+- **Event hooks**: `Relay::onRetry(fn(string $provider, int $attempt,
+  Throwable $error, int $delayMs))` and `Relay::onFallback(fn(string $from,
+  ?string $to, ?Throwable $error))`. Multiple listeners, fluent registration,
+  applied to `chat()` / `chatJson()` / `stream()` (streaming hooks fire only
+  before the first chunk). Listener exceptions are swallowed and logged as
+  `relay.hook.error`.
+
+### Fixed
+
+- Single-chunk streaming: delegation no longer errors when the provider
+  generator ends right after the first chunk (`valid()`-loop replaces
+  `next()` + `yield from`).
+
+## [0.5.0] - 2026-12-01
+
+### Added
+
+- **Structured output** (`chatJson()`): request carries
+  `response_format: json_schema` (`JsonSchema` DTO); responses are validated
+  client-side (`StructuredOutput` — type / required / properties / enum /
+  items, recursive). Invalid JSON or schema violations count as normal
+  failures and trigger the retry / fallback chain. `ChatRequest` accepts an
+  optional `JsonSchema`; violations throw `SchemaViolationException` with the
+  offending path. Markdown fences around JSON are tolerated.
+
+## [0.4.0] - 2026-12-01
+
+### Added
+
+- **Optional circuit breaker** (`CircuitBreaker`): closed → open → half-open
+  state machine. Tripped providers are skipped without network calls; one
+  probe request after the cooldown; opened breakers immediately stop the
+  current provider's remaining retries. Disabled by default
+  (`failureThreshold = 0`); enabled via constructor. New log events
+  `relay.circuit.open` / `relay.circuit.skip`.
+
+## [0.3.0] - 2026-12-01
+
+### Changed
+
+- **PHP 7.4+ support**: PHP 8.0+ syntax removed (promoted properties,
+  readonly, named arguments, nullsafe, trailing commas in declarations,
+  `str_starts_with`, non-capturing catches, union types in tests); composer
+  constraints widened (`php: ^7.4 || ^8.0`, psr/log `^1.1 || ^2.0 || ^3.0`,
+  PHPUnit `^9.6 || ^10.5 || ^11.5`).
+
+### Added
+
+- **ThinkPHP log bridge** (`ThinkLogAdapter`): PSR-3 → `think\Log` adapter,
+  duck-typed on `record()` (TP 6.x / 8.x), no static framework dependency,
+  psr/log 1.x/2.x/3.x compatible.
+
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- **Streaming output** (`stream()`): SSE parsing into `StreamDelta`
+  generators with `include_usage`. Retry / fallback only before the first
+  chunk; once streaming starts the provider is locked — mid-stream failures
+  surface to the caller instead of replaying content. New log events
+  `relay.stream.ok` (with TTFB) / `relay.stream.retry`.
+
+### Changed
+
+- PHP 8.2-only syntax removed for PHP 8.1 support (`php: ^8.1`).
+
+## [0.1.0] - 2026-11-27
+
+### Added
+
+- Initial release: framework-agnostic LLM gateway client.
+- `OpenAICompatibleProvider` for any OpenAI `/chat/completions`-compatible
+  vendor (OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, Ollama, vLLM).
+- Retry with linear backoff + ordered fallback chains.
+- PSR-3 structured logging (`relay.chat.ok` / `relay.chat.retry`).
+- Token usage on every response.
