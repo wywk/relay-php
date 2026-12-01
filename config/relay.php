@@ -28,9 +28,22 @@ return [
     // Explicit chain; defaults to the provider order above.
     'chain' => ['deepseek', 'qwen'],
 
-    // Retries per provider with linear backoff.
+    // Retries per provider. retry_delay_ms is the fixed delay, and also the
+    // base when an exponential strategy is selected.
     'max_retries' => 2,
     'retry_delay_ms' => 300,
+
+    // Backoff strategy: 'linear' (default, fixed delay) or 'exponential'
+    // (base * multiplier^attempt with jitter). Can also be a RetryStrategy
+    // instance or a config array, e.g.:
+    // 'retry_strategy' => [
+    //     'type' => 'exponential',
+    //     'base_delay_ms' => 300,
+    //     'multiplier' => 2.0,
+    //     'max_delay_ms' => 30000,
+    //     'jitter_ratio' => 0.2,
+    // ],
+    'retry_strategy' => 'linear',
 
     // Circuit breaker: 0 disables. N consecutive failures skip the provider
     // for reset_timeout_ms, then one probe request is allowed.

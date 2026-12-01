@@ -7,6 +7,7 @@ namespace Relay;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Relay\Contracts\Provider;
+use Relay\Contracts\RetryStrategy;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
@@ -14,6 +15,7 @@ use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RateLimitException;
 use Relay\Exceptions\RelayException;
 use Relay\Exceptions\SchemaViolationException;
+use Relay\Retry\LinearRetryStrategy;
 use Relay\StructuredOutput;
 
 /**
@@ -31,8 +33,8 @@ final class Relay
     /** @var int */
     private int $maxRetries;
 
-    /** @var int */
-    private int $retryDelayMs;
+    /** @var RetryStrategy */
+    private RetryStrategy $retryStrategy;
 
     /** @var int consecutive failures before a provider is skipped; 0 disables */
     private int $failureThreshold;
@@ -54,13 +56,15 @@ final class Relay
         int $retryDelayMs = 300,
         ?LoggerInterface $logger = null,
         int $failureThreshold = 0,
-        int $resetTimeoutMs = 30000
+        int $resetTimeoutMs = 30000,
+        ?RetryStrategy $retryStrategy = null
     ) {
         $this->maxRetries = $maxRetries;
-        $this->retryDelayMs = $retryDelayMs;
         $this->logger = $logger ?? new NullLogger();
         $this->failureThreshold = $failureThreshold;
         $this->resetTimeoutMs = $resetTimeoutMs;
+        // Default preserves the historical fixed-delay behaviour exactly.
+        $this->retryStrategy = $retryStrategy ?? new LinearRetryStrategy($retryDelayMs);
     }
 
     public function addProvider(Provider $provider): self
@@ -132,9 +136,10 @@ final class Relay
     /**
      * Compute the delay before the next attempt.
      *
-     * A 429 response with a Retry-After hint overrides the configured fixed
-     * delay (but never applies on the final attempt). Everything else uses
-     * the normal configured delay.
+     * A 429 response with a Retry-After hint always wins — the server knows
+     * best when it can serve us again. Everything else is delegated to the
+     * configured RetryStrategy (linear by default, exponential optional).
+     * No delay is applied on the final attempt.
      */
     private function retryDelayFor(\Throwable $e, int $attempt): int
     {
@@ -146,7 +151,7 @@ final class Relay
             return $e->retryAfterMs;
         }
 
-        return $this->retryDelayMs > 0 ? $this->retryDelayMs : 0;
+        return max(0, $this->retryStrategy->delayMs($attempt, $e));
     }
 
     /**

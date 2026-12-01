@@ -8,10 +8,13 @@ use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
 use Relay\Contracts\Provider as ProviderContract;
+use Relay\Contracts\RetryStrategy;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
+use Relay\Retry\ExponentialRetryStrategy;
+use Relay\Retry\LinearRetryStrategy;
 
 /**
  * Builds a Relay instance from a plain array config, so framework bridges
@@ -26,7 +29,8 @@ use Relay\Providers\OpenAICompatibleProvider;
  *     ],
  *     'chain' => ['deepseek', 'qwen'],        // optional, defaults to providers order
  *     'max_retries' => 2,
- *     'retry_delay_ms' => 300,
+ *     'retry_delay_ms' => 300,                // fixed delay; used as exponential base when selected
+ *     'retry_strategy' => 'linear',           // 'linear' | 'exponential' | RetryStrategy instance | config array
  *     'failure_threshold' => 0,               // > 0 enables the circuit breaker
  *     'reset_timeout_ms' => 30000,
  *     'timeout' => 30,                        // Guzzle timeout seconds
@@ -54,12 +58,16 @@ final class RelayFactory
             ? $config['logger']
             : null;
 
+        $retryDelayMs = isset($config['retry_delay_ms']) ? (int) $config['retry_delay_ms'] : 300;
+        $retryStrategy = self::buildRetryStrategy($config, $retryDelayMs);
+
         $relay = new Relay(
             isset($config['max_retries']) ? (int) $config['max_retries'] : 2,
-            isset($config['retry_delay_ms']) ? (int) $config['retry_delay_ms'] : 300,
+            $retryDelayMs,
             $logger,
             isset($config['failure_threshold']) ? (int) $config['failure_threshold'] : 0,
-            isset($config['reset_timeout_ms']) ? (int) $config['reset_timeout_ms'] : 30000
+            isset($config['reset_timeout_ms']) ? (int) $config['reset_timeout_ms'] : 30000,
+            $retryStrategy
         );
 
         foreach (array_values($providers) as $index => $item) {
@@ -113,6 +121,55 @@ final class RelayFactory
     public static function userMessage(string $content): Message
     {
         return Message::user($content);
+    }
+
+    /**
+     * Build the retry strategy from config. Accepts:
+     *  - a RetryStrategy instance (used as-is);
+     *  - the strings "linear" (default) or "exponential";
+     *  - an array like ['type' => 'exponential', 'base_delay_ms' => 300,
+     *    'multiplier' => 2.0, 'max_delay_ms' => 30000, 'jitter_ratio' => 0.2].
+     *
+     * When omitted, a LinearRetryStrategy using retry_delay_ms is returned —
+     * identical to the historical fixed-delay behaviour.
+     *
+     * @param array<string, mixed> $config
+     */
+    private static function buildRetryStrategy(array $config, int $retryDelayMs): RetryStrategy
+    {
+        $spec = $config['retry_strategy'] ?? null;
+
+        if ($spec instanceof RetryStrategy) {
+            return $spec;
+        }
+
+        $type = 'linear';
+        $options = [];
+
+        if (is_string($spec)) {
+            $type = $spec;
+        } elseif (is_array($spec)) {
+            $type = isset($spec['type']) && is_string($spec['type']) ? $spec['type'] : 'linear';
+            $options = $spec;
+        }
+
+        if ($type === 'exponential') {
+            return new ExponentialRetryStrategy(
+                isset($options['base_delay_ms']) ? (int) $options['base_delay_ms'] : $retryDelayMs,
+                isset($options['multiplier']) ? (float) $options['multiplier'] : 2.0,
+                isset($options['max_delay_ms']) ? (int) $options['max_delay_ms'] : 30000,
+                isset($options['jitter_ratio']) ? (float) $options['jitter_ratio'] : 0.2
+            );
+        }
+
+        if ($type === 'linear') {
+            return new LinearRetryStrategy($retryDelayMs);
+        }
+
+        throw new RelayException(sprintf(
+            'Relay config error: unknown retry_strategy "%s" (expected "linear", "exponential", a RetryStrategy instance or a config array).',
+            $type
+        ));
     }
 
     /**

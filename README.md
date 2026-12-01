@@ -89,7 +89,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Framework-agnostic** — HTTP via Guzzle, logging via PSR-3, never touches any framework's service container.
 - **Laravel / Symfony bridges** — array-driven config, thin ServiceProvider / Bundle shells; framework packages are `suggest`-only, never forced.
 - **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models).
-- **Retry + fallback chain** — linear backoff per provider, automatic failover to the next one.
+- **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream.
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
@@ -98,6 +98,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported.
 - **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay.
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
+- **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -249,6 +250,36 @@ $request = $request->withMessages($trimmed);
 ```
 
 Trimming is a pure, immutable helper — Relay never silently drops history for you; you decide the policy. See [docs/context-window.md](./docs/context-window.md)（中文）.
+
+## Retry strategy
+
+Retry backoff is pluggable via the `RetryStrategy` interface. The default is a fixed delay (unchanged from previous versions); opt into exponential backoff with jitter to spread retries from many instances over time:
+
+```php
+use Relay\Relay;
+use Relay\Retry\ExponentialRetryStrategy;
+
+// base 300ms, ×2 per attempt, capped at 30s, ±20% jitter
+$strategy = new ExponentialRetryStrategy(300, 2.0, 30000, 0.2);
+$relay = new Relay(2, 300, null, 0, 30000, $strategy);
+```
+
+Via array config (works in Laravel / Symfony too):
+
+```php
+$relay = RelayFactory::fromArray([
+    'providers' => [/* ... */],
+    'retry_strategy' => [
+        'type' => 'exponential',
+        'base_delay_ms' => 300,
+        'multiplier' => 2.0,
+        'max_delay_ms' => 30000,
+        'jitter_ratio' => 0.2,
+    ],
+]);
+```
+
+A 429 with `Retry-After` always overrides the strategy. Implement `RetryStrategy` for custom logic. See [docs/retry-strategy.md](./docs/retry-strategy.md)（中文）.
 
 ## Laravel / Symfony bridges
 

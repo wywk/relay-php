@@ -89,7 +89,7 @@ foreach ($relay->stream(
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
-- **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
@@ -98,6 +98,7 @@ foreach ($relay->stream(
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持。
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
+- **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -249,6 +250,36 @@ $request = $request->withMessages($trimmed);
 ```
 
 裁剪是纯函数式、不可变的辅助方法——Relay 绝不擅自丢弃你的历史，裁剪策略由你决定。详见 [docs/context-window.md](./docs/context-window.md)。
+
+## 重试策略
+
+重试退避通过 `RetryStrategy` 接口插拔。默认是固定延迟（与旧版完全一致）；想让多实例的重试时间散开、避免同时打爆刚恢复的上游，可换成指数退避 + jitter：
+
+```php
+use Relay\Relay;
+use Relay\Retry\ExponentialRetryStrategy;
+
+// base 300ms，每次 ×2，上限 30s，±20% 抖动
+$strategy = new ExponentialRetryStrategy(300, 2.0, 30000, 0.2);
+$relay = new Relay(2, 300, null, 0, 30000, $strategy);
+```
+
+数组配置（Laravel / Symfony 同样适用）：
+
+```php
+$relay = RelayFactory::fromArray([
+    'providers' => [/* ... */],
+    'retry_strategy' => [
+        'type' => 'exponential',
+        'base_delay_ms' => 300,
+        'multiplier' => 2.0,
+        'max_delay_ms' => 30000,
+        'jitter_ratio' => 0.2,
+    ],
+]);
+```
+
+遇到带 `Retry-After` 的 429 时，服务端指定时间永远覆盖策略。自定义逻辑实现 `RetryStrategy` 接口即可。详见 [docs/retry-strategy.md](./docs/retry-strategy.md)。
 
 ## Laravel / Symfony 桥接
 

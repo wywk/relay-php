@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-01
+
+### Added
+
+- Pluggable `RetryStrategy` contract (`Relay\Contracts\RetryStrategy`) for
+  per-attempt backoff. Built-in `LinearRetryStrategy` (the default, preserving
+  historical fixed-delay behaviour) and `ExponentialRetryStrategy`
+  (base × multiplier^attempt, capped, with jitter, injectable random source
+  for deterministic tests).
+- `Relay` constructor accepts an optional `RetryStrategy` as its 6th argument;
+  `RelayFactory::fromArray()` accepts `retry_strategy` as a string
+  (`linear` / `exponential`), a config array or a strategy instance.
+- A 429 `Retry-After` hint still overrides the chosen strategy.
+- `docs/retry-strategy.md` guide, bilingual README sections and updated
+  `config/relay.php` template.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added
