@@ -46,22 +46,42 @@ $response = $relay->chat(
 echo $response->content;
 ```
 
+## 流式输出
+
+`stream()` 与 `chat()` 共用同一套重试 + 降级链，但按 SSE 逐块产出：
+
+```php
+foreach ($relay->stream(
+    ['deepseek', 'qwen'],
+    new ChatRequest('deepseek-chat', [Message::user('用三句话介绍一下 PHP')]),
+) as $delta) {
+    if ($delta->content !== null) {
+        echo $delta->content;
+    }
+    if ($delta->usage !== null) {
+        echo PHP_EOL.'[tokens] '.$delta->usage->totalTokens.PHP_EOL;
+    }
+}
+```
+
+重试语义与 `chat()` 略有不同：**拿到首个增量块之前**失败会重试、降级；一旦开始输出就锁定 provider——流中途断掉会把异常抛给调用方，绝不重放已输出的内容。
+
 ## 特性
 
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
-
-
 
 ## 开发
 
 ```bash
 composer install
 composer test
-php examples/basic.php   # 需要配置对应环境变量
+php examples/basic.php      # 需要配置对应环境变量
+php examples/streaming.php  # 同上
 ```
 
 ## License

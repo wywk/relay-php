@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Relay\Providers;
 
+use Generator;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Psr7\Utils;
 use Relay\Contracts\Provider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
+use Relay\DTO\StreamDelta;
 use Relay\Exceptions\ProviderException;
 
 /**
@@ -59,5 +62,57 @@ final class OpenAICompatibleProvider implements Provider
         }
 
         return ChatResponse::fromOpenAIArray($data, $this->name);
+    }
+
+    public function stream(ChatRequest $request): \Generator
+    {
+        try {
+            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/chat/completions', [
+                'json' => array_replace($request->toArray(), [
+                    'stream' => true,
+                    'stream_options' => ['include_usage' => true],
+                ]),
+                'headers' => [
+                    'Authorization' => 'Bearer '.$this->apiKey,
+                    'Accept' => 'text/event-stream',
+                ],
+                'stream' => true,
+            ]);
+        } catch (GuzzleException $e) {
+            throw new ProviderException(
+                sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
+                previous: $e,
+            );
+        }
+
+        $status = $response->getStatusCode();
+        $body = $response->getBody();
+
+        if ($status < 200 || $status >= 300) {
+            throw new ProviderException(sprintf('[%s] HTTP %d: %s', $this->name, $status, $body), $status);
+        }
+
+        while (! $body->eof()) {
+            $line = trim(Utils::readLine($body));
+
+            if ($line === '' || str_starts_with($line, ':')) {
+                continue;
+            }
+            if (! str_starts_with($line, 'data:')) {
+                continue;
+            }
+
+            $payload = trim(substr($line, 5));
+            if ($payload === '[DONE]') {
+                break;
+            }
+
+            $data = json_decode($payload, true);
+            if (! is_array($data)) {
+                throw new ProviderException(sprintf('[%s] invalid JSON chunk in stream', $this->name));
+            }
+
+            yield StreamDelta::fromOpenAIChunk($data, $this->name);
+        }
     }
 }
