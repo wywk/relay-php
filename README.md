@@ -17,7 +17,7 @@
 composer require relay-php/relay
 ```
 
-要求 PHP 8.2+。
+要求 PHP 8.1+。
 
 ## 快速开始
 

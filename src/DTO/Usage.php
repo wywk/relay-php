@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
-final readonly class Usage
+final class Usage
 {
     public function __construct(
-        public int $promptTokens,
-        public int $completionTokens,
-        public int $totalTokens,
+        public readonly int $promptTokens,
+        public readonly int $completionTokens,
+        public readonly int $totalTokens,
     ) {}
 
     public static function fromArray(array $data): self

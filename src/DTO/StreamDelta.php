@@ -11,15 +11,31 @@ namespace Relay\DTO;
  * many chunks carrying `content`, a chunk carrying `finishReason`,
  * and (with stream_options.include_usage) a final chunk carrying `usage`.
  */
-final readonly class StreamDelta
+final class StreamDelta
 {
+    public readonly ?string $content;
+
+    public readonly ?string $role;
+
+    public readonly ?string $finishReason;
+
+    public readonly ?Usage $usage;
+
+    public readonly ?string $provider;
+
     public function __construct(
-        public ?string $content = null,
-        public ?string $role = null,
-        public ?string $finishReason = null,
-        public ?Usage $usage = null,
-        public ?string $provider = null,
-    ) {}
+        ?string $content = null,
+        ?string $role = null,
+        ?string $finishReason = null,
+        ?Usage $usage = null,
+        ?string $provider = null,
+    ) {
+        $this->content = $content;
+        $this->role = $role;
+        $this->finishReason = $finishReason;
+        $this->usage = $usage;
+        $this->provider = $provider;
+    }
 
     public static function fromOpenAIChunk(array $chunk, string $provider): self
     {

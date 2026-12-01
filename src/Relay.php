@@ -21,11 +21,17 @@ final class Relay
 
     private readonly LoggerInterface $logger;
 
+    private readonly int $maxRetries;
+
+    private readonly int $retryDelayMs;
+
     public function __construct(
-        private readonly int $maxRetries = 2,
-        private readonly int $retryDelayMs = 300,
+        int $maxRetries = 2,
+        int $retryDelayMs = 300,
         ?LoggerInterface $logger = null,
     ) {
+        $this->maxRetries = $maxRetries;
+        $this->retryDelayMs = $retryDelayMs;
         $this->logger = $logger ?? new NullLogger();
     }
 

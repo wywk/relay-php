@@ -4,15 +4,31 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
-final readonly class ChatResponse
+final class ChatResponse
 {
+    public readonly string $content;
+
+    public readonly string $model;
+
+    public readonly ?string $provider;
+
+    public readonly ?Usage $usage;
+
+    public readonly ?string $requestId;
+
     public function __construct(
-        public string $content,
-        public string $model,
-        public ?string $provider = null,
-        public ?Usage $usage = null,
-        public ?string $requestId = null,
-    ) {}
+        string $content,
+        string $model,
+        ?string $provider = null,
+        ?Usage $usage = null,
+        ?string $requestId = null,
+    ) {
+        $this->content = $content;
+        $this->model = $model;
+        $this->provider = $provider;
+        $this->usage = $usage;
+        $this->requestId = $requestId;
+    }
 
     public static function fromOpenAIArray(array $data, string $provider): self
     {

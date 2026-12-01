@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
-final readonly class Message
+final class Message
 {
     public function __construct(
-        public string $role,
-        public string $content,
+        public readonly string $role,
+        public readonly string $content,
     ) {}
 
     public static function system(string $content): self
