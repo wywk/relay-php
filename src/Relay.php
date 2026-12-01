@@ -12,27 +12,44 @@ use Relay\DTO\ChatResponse;
 use Relay\Exceptions\RelayException;
 
 /**
- * Framework-agnostic LLM gateway with retries, fallback chains and structured logs.
+ * Framework-agnostic LLM gateway with retries, fallback chains,
+ * optional circuit breaking and structured logs.
  */
 final class Relay
 {
     /** @var array<string, Provider> */
     private array $providers = [];
 
+    /** @var LoggerInterface */
     private LoggerInterface $logger;
 
+    /** @var int */
     private int $maxRetries;
 
+    /** @var int */
     private int $retryDelayMs;
+
+    /** @var int consecutive failures before a provider is skipped; 0 disables */
+    private int $failureThreshold;
+
+    /** @var int cooldown (ms) before a tripped breaker allows one probe request */
+    private int $resetTimeoutMs;
+
+    /** @var array<string, CircuitBreaker> */
+    private array $breakers = [];
 
     public function __construct(
         int $maxRetries = 2,
         int $retryDelayMs = 300,
-        ?LoggerInterface $logger = null
+        ?LoggerInterface $logger = null,
+        int $failureThreshold = 0,
+        int $resetTimeoutMs = 30000
     ) {
         $this->maxRetries = $maxRetries;
         $this->retryDelayMs = $retryDelayMs;
         $this->logger = $logger ?? new NullLogger();
+        $this->failureThreshold = $failureThreshold;
+        $this->resetTimeoutMs = $resetTimeoutMs;
     }
 
     public function addProvider(Provider $provider): self
@@ -44,6 +61,7 @@ final class Relay
 
     /**
      * Try providers in order; on failure retry each with linear backoff, then fall through.
+     * When circuit breaking is enabled, tripped providers are skipped entirely.
      *
      * @param  list<string>  $chain  provider names in priority order
      */
@@ -54,6 +72,7 @@ final class Relay
         }
 
         $lastError = null;
+        $allSkipped = true;
 
         foreach ($chain as $name) {
             $provider = $this->providers[$name] ?? null;
@@ -61,11 +80,24 @@ final class Relay
                 throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
             }
 
+            $breaker = $this->breakerFor($name);
+            if ($breaker !== null && ! $breaker->allows()) {
+                $this->logger->warning('relay.circuit.skip', [
+                    'provider' => $name,
+                    'model' => $request->model,
+                ]);
+                continue;
+            }
+            $allSkipped = false;
+
             for ($attempt = 0; $attempt <= $this->maxRetries; $attempt++) {
                 $startedAt = microtime(true);
 
                 try {
                     $response = $provider->chat($request);
+                    if ($breaker !== null) {
+                        $breaker->recordSuccess();
+                    }
                     $this->logger->info('relay.chat.ok', [
                         'provider' => $name,
                         'model' => $request->model,
@@ -77,6 +109,18 @@ final class Relay
                     return $response;
                 } catch (\Throwable $e) {
                     $lastError = $e;
+                    if ($breaker !== null) {
+                        if ($breaker->recordFailure()) {
+                            $this->logger->error('relay.circuit.open', [
+                                'provider' => $name,
+                                'failures' => $this->failureThreshold,
+                                'reset_timeout_ms' => $this->resetTimeoutMs,
+                            ]);
+                        }
+                        if ($breaker->isOpen()) {
+                            break;
+                        }
+                    }
                     $this->logger->warning('relay.chat.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
@@ -90,11 +134,16 @@ final class Relay
             }
         }
 
+        if ($allSkipped) {
+            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+        }
+
         throw new RelayException('All providers failed.', 0, $lastError);
     }
 
     /**
-     * Streaming variant of {@see chat()} with the same retry and fallback chain.
+     * Streaming variant of {@see chat()} with the same retry, fallback and
+     * circuit-breaking behavior.
      *
      * Semantics: failures are retried / fall through to the next provider only
      * until the first chunk is produced. Once streaming has started, the lock
@@ -113,12 +162,23 @@ final class Relay
         }
 
         $lastError = null;
+        $allSkipped = true;
 
         foreach ($chain as $name) {
             $provider = $this->providers[$name] ?? null;
             if ($provider === null) {
                 throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
             }
+
+            $breaker = $this->breakerFor($name);
+            if ($breaker !== null && ! $breaker->allows()) {
+                $this->logger->warning('relay.circuit.skip', [
+                    'provider' => $name,
+                    'model' => $request->model,
+                ]);
+                continue;
+            }
+            $allSkipped = false;
 
             for ($attempt = 0; $attempt <= $this->maxRetries; $attempt++) {
                 $startedAt = microtime(true);
@@ -132,6 +192,18 @@ final class Relay
                     }
                 } catch (\Throwable $e) {
                     $lastError = $e;
+                    if ($breaker !== null) {
+                        if ($breaker->recordFailure()) {
+                            $this->logger->error('relay.circuit.open', [
+                                'provider' => $name,
+                                'failures' => $this->failureThreshold,
+                                'reset_timeout_ms' => $this->resetTimeoutMs,
+                            ]);
+                        }
+                        if ($breaker->isOpen()) {
+                            break;
+                        }
+                    }
                     $this->logger->warning('relay.stream.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
@@ -144,6 +216,9 @@ final class Relay
                     continue;
                 }
 
+                if ($breaker !== null) {
+                    $breaker->recordSuccess();
+                }
                 $this->logger->info('relay.stream.ok', [
                     'provider' => $name,
                     'model' => $request->model,
@@ -153,12 +228,40 @@ final class Relay
 
                 yield $first;
                 $gen->next();
-                yield from $gen;
+
+                try {
+                    yield from $gen;
+                } catch (\Throwable $e) {
+                    if ($breaker !== null) {
+                        $breaker->recordFailure();
+                    }
+                    throw $e;
+                }
 
                 return;
             }
         }
 
+        if ($allSkipped) {
+            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+        }
+
         throw new RelayException('All providers failed before streaming started.', 0, $lastError);
+    }
+
+    /**
+     * Lazily create the breaker for a provider; null when circuit breaking is disabled.
+     */
+    private function breakerFor(string $name): ?CircuitBreaker
+    {
+        if ($this->failureThreshold <= 0) {
+            return null;
+        }
+
+        if (! isset($this->breakers[$name])) {
+            $this->breakers[$name] = new CircuitBreaker($this->failureThreshold, $this->resetTimeoutMs);
+        }
+
+        return $this->breakers[$name];
     }
 }

@@ -71,10 +71,23 @@ foreach ($relay->stream(
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
+
+## 熔断器
+
+默认关闭。构造时传 `failureThreshold`（连续失败阈值）开启；provider 被熔断后直接跳过，不发请求，冷却期（默认 30 秒）后放一次试探请求，成功即恢复：
+
+```php
+// maxRetries, retryDelayMs, logger, failureThreshold, resetTimeoutMs
+// 连续失败 3 次熔断，60 秒后试探恢复
+$relay = new Relay(2, 300, $psr3Logger, 3, 60000);
+```
+
+状态流转：`closed → open（冷却中）→ half-open（试探）→ closed / 重新 open`。对应日志事件：`relay.circuit.open`（熔断打开）、`relay.circuit.skip`（跳过被熔断的 provider）。整条降级链全被熔断时抛 `All providers in the chain are currently circuit-broken.`，不会发起任何网络请求。注意：熔断打开（含试探失败重新打开）会立即终止当前 provider 的剩余重试。
 
 ## ThinkPHP 集成（6.x / 8.x）
 

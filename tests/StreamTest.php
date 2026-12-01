@@ -163,6 +163,39 @@ final class StreamTest extends TestCase
         }
     }
 
+    public function testStreamFeedsCircuitBreakerBeforeFirstChunk(): void
+    {
+        $mock = new MockHandler([
+            new Response(500, [], 'down'),
+            $this->sseResponse($this->sampleSse()),
+        ]);
+
+        // threshold 1 + long cooldown: the first failure trips the breaker, so
+        // the second stream() must be skipped without touching the queued SSE.
+        $relay = (new Relay(0, 0, null, 1, 60000))
+            ->addProvider($this->provider('deepseek', $mock));
+
+        try {
+            foreach ($relay->stream(['deepseek'], $this->request()) as $delta) {
+                // drain
+            }
+            self::fail('First stream must fail.');
+        } catch (RelayException $e) {
+            self::assertSame('All providers failed before streaming started.', $e->getMessage());
+        }
+
+        try {
+            foreach ($relay->stream(['deepseek'], $this->request()) as $delta) {
+                // drain
+            }
+            self::fail('Second stream must be skipped by the open breaker.');
+        } catch (RelayException $e) {
+            self::assertSame('All providers in the chain are currently circuit-broken.', $e->getMessage());
+        }
+
+        self::assertSame(1, count($mock), 'The queued SSE response proves no request was made.');
+    }
+
     private function sampleSse(): string
     {
         return

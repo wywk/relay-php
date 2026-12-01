@@ -95,6 +95,97 @@ final class RelayTest extends TestCase
         $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
     }
 
+    public function testCircuitBreakerSkipsFailingProvider(): void
+    {
+        $mock = new MockHandler([
+            new Response(500, [], 'down'),
+            new Response(500, [], 'down'),
+            new Response(200, [], json_encode([
+                'model' => 'deepseek-chat',
+                'choices' => [['message' => ['content' => 'recovered']]],
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        // threshold 2: first chat() call burns two 500s (breaker stops further
+        // retries the moment it trips), then trips open with a long cooldown.
+        $relay = new Relay(2, 0, null, 2, 60000);
+        $relay->addProvider($this->provider('deepseek', $mock));
+
+        try {
+            $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+            self::fail('First call must fail with 500s.');
+        } catch (RelayException $e) {
+            self::assertSame('All providers failed.', $e->getMessage());
+        }
+
+        try {
+            $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+            self::fail('Second call must be skipped by the open breaker.');
+        } catch (RelayException $e) {
+            self::assertSame('All providers in the chain are currently circuit-broken.', $e->getMessage());
+        }
+
+        // The queued success response proves no request was made on the second call.
+        self::assertSame(1, count($mock));
+    }
+
+    public function testCircuitBreakerRecoversViaProbe(): void
+    {
+        $mock = new MockHandler([
+            new Response(500, [], 'down'),
+            new Response(200, [], json_encode([
+                'model' => 'deepseek-chat',
+                'choices' => [['message' => ['content' => 'probe ok']]],
+            ], JSON_THROW_ON_ERROR)),
+            new Response(200, [], json_encode([
+                'model' => 'deepseek-chat',
+                'choices' => [['message' => ['content' => 'closed again']]],
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        // resetTimeoutMs 0: the breaker opens on the first failure and the very
+        // next call is a half-open probe.
+        $relay = new Relay(0, 0, null, 1, 0);
+        $relay->addProvider($this->provider('deepseek', $mock));
+
+        try {
+            $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+            self::fail('First call must fail.');
+        } catch (RelayException $e) {
+            self::assertSame('All providers failed.', $e->getMessage());
+        }
+
+        $probe = $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+        self::assertSame('probe ok', $probe->content, 'probe request goes through');
+
+        $normal = $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+        self::assertSame('closed again', $normal->content, 'breaker closed again after a successful probe');
+
+        self::assertSame(0, count($mock));
+    }
+
+    public function testCircuitBreakerDisabledByDefault(): void
+    {
+        // Default construction: no threshold -> breaker never engages, every
+        // call retries exactly as before (regression guard).
+        $mock = new MockHandler([
+            new Response(500, [], 'down'),
+            new Response(500, [], 'down'),
+            new Response(200, [], json_encode([
+                'model' => 'deepseek-chat',
+                'choices' => [['message' => ['content' => 'ok']]],
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        $relay = new Relay(2, 0);
+        $relay->addProvider($this->provider('deepseek', $mock));
+
+        $response = $relay->chat(['deepseek'], new ChatRequest('deepseek-chat', [Message::user('hi')]));
+
+        self::assertSame('ok', $response->content);
+        self::assertSame(0, count($mock));
+    }
+
     private function provider(string $name, MockHandler $mock): OpenAICompatibleProvider
     {
         return new OpenAICompatibleProvider(
