@@ -1,5 +1,7 @@
 # Relay
 
+<p align="center"><img src="./.github/social-preview.png" alt="Relay — framework-agnostic LLM gateway client for PHP" width="640"></p>
+
 [![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
 [![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
 [![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
