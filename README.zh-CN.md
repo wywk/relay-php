@@ -92,6 +92,7 @@ foreach ($relay->stream(
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
+- **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -154,6 +155,46 @@ $request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, 
 ```
 
 校验失败的重试会在日志里输出 `relay.chat_json.retry` 事件，带 `schema_violation: true`，方便监控模型质量。
+
+## Function calling / tools
+
+用 JSON Schema 定义工具，随请求传入，模型返回 `ToolCall` 调用意图——OpenAI 兼容厂商和 Anthropic 都是同一套 DTO：
+
+```php
+use Relay\DTO\ChatRequest;
+use Relay\DTO\Message;
+use Relay\DTO\Tool;
+use Relay\DTO\ToolCall;
+
+$tool = new Tool('get_weather', '查询当前天气', [
+    'type' => 'object',
+    'properties' => ['city' => ['type' => 'string']],
+    'required' => ['city'],
+]);
+
+$response = $relay->chat(
+    ['deepseek', 'anthropic'],                    // 跨协议降级链照常工作
+    new ChatRequest('deepseek-chat', [Message::user('北京天气怎么样？')],
+        null, null, null, null,
+        [$tool],                                  // tools
+        'auto'                                    // tool_choice: auto / none / required
+    ),
+);
+
+if ($response->toolCalls !== []) {                // finishReason === "tool_calls"
+    $messages[] = Message::assistantWithToolCalls($response->toolCalls);
+    foreach ($response->toolCalls as $call) {
+        $args = $call->argumentsArray();          // ['city' => '北京']
+
+        $result = /* 你的工具实现 */ '晴，28 度';
+
+        $messages[] = Message::toolResult($call->id, $result);
+    }
+    $response = $relay->chat($chain, new ChatRequest('deepseek-chat', $messages, null, null, null, null, [$tool]));
+}
+```
+
+Relay 不执行工具——执行和结果回传都在你的代码里。流式场景下 `StreamDelta::$toolCallDeltas` 携带原始片段，用 `ToolCall::accumulate($fragments)` 拼装成完整的 `ToolCall`。完整闭环见 `examples/tools.php`。
 
 ## Laravel / Symfony 桥接
 

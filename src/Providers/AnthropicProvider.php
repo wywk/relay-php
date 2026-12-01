@@ -13,6 +13,7 @@ use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
 use Relay\DTO\StreamDelta;
+use Relay\DTO\ToolCall;
 use Relay\DTO\Usage;
 use Relay\Exceptions\ProviderException;
 
@@ -26,6 +27,8 @@ use Relay\Exceptions\ProviderException;
  * - response content is a list of typed blocks (text, tool_use, ...)
  * - SSE chunks carry their event type inside the data payload ("type"),
  *   so no "event:" line tracking is needed
+ * - tools use input_schema / tool_use blocks / tool_result blocks instead
+ *   of OpenAI's function/tool_calls/role=tool shape
  * - structured output (json_schema) is approximated with a system
  *   instruction; conformance is enforced client-side by Relay::chatJson()
  *
@@ -99,7 +102,9 @@ final class AnthropicProvider implements Provider
             (string) ($data['model'] ?? ''),
             $this->name,
             isset($data['usage']) && is_array($data['usage']) ? self::usageFromArray($data['usage']) : null,
-            isset($data['id']) ? (string) $data['id'] : null
+            isset($data['id']) ? (string) $data['id'] : null,
+            self::toolCallsFromBlocks($data),
+            self::normalizeStopReason(isset($data['stop_reason']) ? (string) $data['stop_reason'] : null)
         );
     }
 
@@ -167,7 +172,7 @@ final class AnthropicProvider implements Provider
 
                 continue;
             }
-            $messages[] = ['role' => $message->role, 'content' => $message->content];
+            $messages[] = self::messageToAnthropic($message);
         }
 
         $payload = [
@@ -186,8 +191,95 @@ final class AnthropicProvider implements Provider
         if ($request->jsonSchema !== null) {
             $payload['system'] = trim(($payload['system'] ?? '')."\n\n".$this->jsonSchemaInstruction($request->jsonSchema));
         }
+        if ($request->tools !== null && $request->tools !== []) {
+            $tools = [];
+            foreach ($request->tools as $tool) {
+                $tools[] = $tool->toAnthropicArray();
+            }
+            $payload['tools'] = $tools;
+
+            $choice = self::toolChoiceToAnthropic($request->toolChoice);
+            if ($choice !== null) {
+                $payload['tool_choice'] = $choice;
+            }
+        }
 
         return array_replace($payload, $request->extra ?? []);
+    }
+
+    /**
+     * Map a Relay message onto Anthropic's block-based message shape.
+     *
+     * @return array<string, mixed>
+     */
+    private static function messageToAnthropic(\Relay\DTO\Message $message): array
+    {
+        // A tool result is a user-role message carrying a tool_result block.
+        if ($message->role === 'tool') {
+            return [
+                'role' => 'user',
+                'content' => [[
+                    'type' => 'tool_result',
+                    'tool_use_id' => (string) $message->toolCallId,
+                    'content' => $message->content,
+                ]],
+            ];
+        }
+
+        // An assistant tool-use message must use content blocks, not a string.
+        if ($message->toolCalls !== null && $message->toolCalls !== []) {
+            $blocks = [];
+            if ($message->content !== '') {
+                $blocks[] = ['type' => 'text', 'text' => $message->content];
+            }
+            foreach ($message->toolCalls as $call) {
+                $input = $call->argumentsArray();
+                $blocks[] = [
+                    'type' => 'tool_use',
+                    'id' => $call->id,
+                    'name' => $call->name,
+                    'input' => $input === [] ? new \stdClass() : $input,
+                ];
+            }
+
+            return ['role' => 'assistant', 'content' => $blocks];
+        }
+
+        return ['role' => $message->role, 'content' => $message->content];
+    }
+
+    /**
+     * OpenAI-style tool_choice → Anthropic tool_choice.
+     * "none" is expressed by omitting tools altogether (Anthropic has no "none").
+     *
+     * @param string|array<string, mixed>|null $choice
+     * @return array<string, mixed>|null
+     */
+    private static function toolChoiceToAnthropic($choice): ?array
+    {
+        if ($choice === null || $choice === 'none') {
+            return null;
+        }
+        if ($choice === 'required' || $choice === 'any') {
+            return ['type' => 'any'];
+        }
+        if ($choice === 'auto') {
+            return ['type' => 'auto'];
+        }
+        if (is_array($choice)) {
+            // {"type":"function","function":{"name":"..."}} → named tool
+            if (isset($choice['function']) && is_array($choice['function']) && isset($choice['function']['name'])) {
+                return ['type' => 'tool', 'name' => (string) $choice['function']['name']];
+            }
+            if (isset($choice['name'])) {
+                return ['type' => 'tool', 'name' => (string) $choice['name']];
+            }
+            if (isset($choice['type'])) {
+                return ['type' => (string) $choice['type']];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -227,6 +319,42 @@ final class AnthropicProvider implements Provider
     }
 
     /**
+     * Extract tool_use blocks into protocol-neutral ToolCall objects.
+     *
+     * @param array<string, mixed> $data
+     * @return list<ToolCall>
+     */
+    private static function toolCallsFromBlocks(array $data): array
+    {
+        $calls = [];
+        $blocks = isset($data['content']) && is_array($data['content']) ? $data['content'] : [];
+
+        foreach ($blocks as $block) {
+            if (! is_array($block) || ($block['type'] ?? '') !== 'tool_use') {
+                continue;
+            }
+
+            $input = isset($block['input']) && is_array($block['input']) ? $block['input'] : [];
+            $calls[] = new ToolCall(
+                (string) ($block['id'] ?? ''),
+                (string) ($block['name'] ?? ''),
+                $input === [] ? '{}' : (string) json_encode($input)
+            );
+        }
+
+        return $calls;
+    }
+
+    /**
+     * Map Anthropic's "tool_use" stop reason onto the shared "tool_calls"
+     * vocabulary; all other reasons stay as the provider reported them.
+     */
+    private static function normalizeStopReason(?string $reason): ?string
+    {
+        return $reason === 'tool_use' ? 'tool_calls' : $reason;
+    }
+
+    /**
      * Map Anthropic usage (input_tokens / output_tokens) onto the shared DTO.
      *
      * @param array<string, mixed> $data
@@ -248,11 +376,35 @@ final class AnthropicProvider implements Provider
     private static function deltaFromAnthropicEvent(array $data, string $provider): ?StreamDelta
     {
         $type = isset($data['type']) ? (string) $data['type'] : '';
+        $index = isset($data['index']) ? (int) $data['index'] : 0;
+
+        if ($type === 'content_block_start') {
+            $block = isset($data['content_block']) && is_array($data['content_block']) ? $data['content_block'] : [];
+            if (($block['type'] ?? '') === 'tool_use') {
+                return new StreamDelta(
+                    null, null, null, null, $provider,
+                    [[
+                        'index' => $index,
+                        'id' => (string) ($block['id'] ?? ''),
+                        'name' => (string) ($block['name'] ?? ''),
+                        'arguments' => '',
+                    ]]
+                );
+            }
+
+            return null;
+        }
 
         if ($type === 'content_block_delta') {
             $delta = isset($data['delta']) && is_array($data['delta']) ? $data['delta'] : [];
             if (($delta['type'] ?? '') === 'text_delta') {
                 return new StreamDelta((string) ($delta['text'] ?? ''), null, null, null, $provider);
+            }
+            if (($delta['type'] ?? '') === 'input_json_delta') {
+                return new StreamDelta(
+                    null, null, null, null, $provider,
+                    [['index' => $index, 'arguments' => (string) ($delta['partial_json'] ?? '')]]
+                );
             }
 
             return null;
@@ -272,7 +424,10 @@ final class AnthropicProvider implements Provider
             $output = (int) ($usage['output_tokens'] ?? 0);
             $stopReason = isset($data['delta']['stop_reason']) ? (string) $data['delta']['stop_reason'] : null;
 
-            return new StreamDelta(null, null, $stopReason, new Usage(0, $output, $output), $provider);
+            return new StreamDelta(
+                null, null, self::normalizeStopReason($stopReason),
+                new Usage(0, $output, $output), $provider
+            );
         }
 
         return null;

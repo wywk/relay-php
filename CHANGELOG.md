@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-01
+
+### Added
+
+- Function calling / tools: new `Tool` and `ToolCall` DTOs, `ChatRequest::$tools`
+  / `$toolChoice`, `Message::assistantWithToolCalls()` / `Message::toolResult()`,
+  and `ChatResponse::$toolCalls` / `$finishReason`.
+- OpenAI-compatible tools serialization/parsing, including streaming tool-call
+  fragments (`StreamDelta::$toolCallDeltas` + `ToolCall::accumulate()`).
+- Anthropic tool use mapping: `input_schema`, `tool_use` blocks and
+  `tool_result` messages; `tool_choice` normalization.
+- Cross-protocol fallback with tool calls (Anthropic → OpenAI-compatible).
+- `examples/tools.php` plus English/Chinese README sections.
+
 ## [1.0.0] - 2026-12-01
 
 Stable API declaration. Public API is frozen: `Relay`, `RelayFactory`, the

@@ -21,28 +21,58 @@ final class ChatResponse
     /** @var string|null */
     public ?string $requestId;
 
+    /** @var list<ToolCall> */
+    public array $toolCalls;
+
+    /** @var string|null "stop" / "tool_calls" / "length" / ... */
+    public ?string $finishReason;
+
+    /**
+     * @param list<ToolCall> $toolCalls
+     */
     public function __construct(
         string $content,
         string $model,
         ?string $provider = null,
         ?Usage $usage = null,
-        ?string $requestId = null
+        ?string $requestId = null,
+        array $toolCalls = [],
+        ?string $finishReason = null
     ) {
         $this->content = $content;
         $this->model = $model;
         $this->provider = $provider;
         $this->usage = $usage;
         $this->requestId = $requestId;
+        $this->toolCalls = $toolCalls;
+        $this->finishReason = $finishReason;
     }
 
+    /**
+     * @param array<string, mixed> $data
+     */
     public static function fromOpenAIArray(array $data, string $provider): self
     {
+        $choice = isset($data['choices'][0]) && is_array($data['choices'][0]) ? $data['choices'][0] : [];
+        $message = isset($choice['message']) && is_array($choice['message']) ? $choice['message'] : [];
+
+        $calls = [];
+        if (isset($message['tool_calls']) && is_array($message['tool_calls'])) {
+            foreach ($message['tool_calls'] as $call) {
+                if (is_array($call)) {
+                    $calls[] = ToolCall::fromOpenAIArray($call);
+                }
+            }
+        }
+
         return new self(
-            (string) ($data['choices'][0]['message']['content'] ?? ''),
+            (string) ($message['content'] ?? ''),
             (string) ($data['model'] ?? ''),
             $provider,
-            isset($data['usage']) ? Usage::fromArray($data['usage']) : null,
-            isset($data['id']) ? (string) $data['id'] : null
+            isset($data['usage']) && is_array($data['usage']) ? Usage::fromArray($data['usage']) : null,
+            isset($data['id']) ? (string) $data['id'] : null,
+            $calls,
+            isset($choice['finish_reason']) ? (string) $choice['finish_reason'] : null
         );
     }
 }

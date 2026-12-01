@@ -92,6 +92,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started.
 - **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover.
+- **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -154,6 +155,46 @@ $request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, 
 ```
 
 Schema-violation retries emit a `relay.chat_json.retry` log event with `schema_violation: true` — handy for monitoring model quality.
+
+## Function calling / tools
+
+Define tools with a JSON Schema, pass them on the request, and the model returns `ToolCall` intents — the same DTO shape for OpenAI-compatible vendors and Anthropic:
+
+```php
+use Relay\DTO\ChatRequest;
+use Relay\DTO\Message;
+use Relay\DTO\Tool;
+use Relay\DTO\ToolCall;
+
+$tool = new Tool('get_weather', 'Get the current weather', [
+    'type' => 'object',
+    'properties' => ['city' => ['type' => 'string']],
+    'required' => ['city'],
+]);
+
+$response = $relay->chat(
+    ['deepseek', 'anthropic'],                    // cross-protocol chain works
+    new ChatRequest('deepseek-chat', [Message::user('Weather in Beijing?')],
+        null, null, null, null,
+        [$tool],                                  // tools
+        'auto'                                    // tool_choice: auto / none / required
+    ),
+);
+
+if ($response->toolCalls !== []) {                // finishReason === "tool_calls"
+    $messages[] = Message::assistantWithToolCalls($response->toolCalls);
+    foreach ($response->toolCalls as $call) {
+        $args = $call->argumentsArray();          // ['city' => 'Beijing']
+
+        $result = /* your implementation */ 'Sunny, 28 C';
+
+        $messages[] = Message::toolResult($call->id, $result);
+    }
+    $response = $relay->chat($chain, new ChatRequest('deepseek-chat', $messages, null, null, null, null, [$tool]));
+}
+```
+
+Relay never executes tools — execution and result feedback stay in your code. Streaming carries raw fragments on `StreamDelta::$toolCallDeltas`; assemble them with `ToolCall::accumulate($fragments)`. See `examples/tools.php` for the full loop.
 
 ## Laravel / Symfony bridges
 
