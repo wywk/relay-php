@@ -41,6 +41,12 @@ final class Relay
     /** @var array<string, CircuitBreaker> */
     private array $breakers = [];
 
+    /** @var list<callable> notified before each retry: fn(string $provider, int $attempt, \Throwable $error, int $delayMs) */
+    private array $retryHooks = [];
+
+    /** @var list<callable> notified when falling through: fn(string $from, ?string $to, \Throwable $error) */
+    private array $fallbackHooks = [];
+
     public function __construct(
         int $maxRetries = 2,
         int $retryDelayMs = 300,
@@ -63,6 +69,65 @@ final class Relay
     }
 
     /**
+     * Register a retry listener, invoked before each retry attempt.
+     *
+     * Signature: fn(string $provider, int $attempt, \Throwable $error, int $delayMs): void
+     * Multiple listeners are allowed; exceptions thrown by listeners are
+     * swallowed and logged, they never break the request flow.
+     */
+    public function onRetry(callable $hook): self
+    {
+        $this->retryHooks[] = $hook;
+
+        return $this;
+    }
+
+    /**
+     * Register a fallback listener, invoked when the chain falls through from
+     * one provider to the next. $to is null when the chain is exhausted.
+     *
+     * Signature: fn(string $from, ?string $to, \Throwable $error): void
+     * Multiple listeners are allowed; exceptions thrown by listeners are
+     * swallowed and logged, they never break the request flow.
+     */
+    public function onFallback(callable $hook): self
+    {
+        $this->fallbackHooks[] = $hook;
+
+        return $this;
+    }
+
+    private function fireRetryHooks(string $provider, int $attempt, \Throwable $error, int $delayMs): void
+    {
+        foreach ($this->retryHooks as $hook) {
+            try {
+                $hook($provider, $attempt, $error, $delayMs);
+            } catch (\Throwable $e) {
+                $this->logger->warning('relay.hook.error', [
+                    'hook' => 'onRetry',
+                    'provider' => $provider,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    private function fireFallbackHooks(string $from, ?string $to, ?\Throwable $error): void
+    {
+        foreach ($this->fallbackHooks as $hook) {
+            try {
+                $hook($from, $to, $error);
+            } catch (\Throwable $e) {
+                $this->logger->warning('relay.hook.error', [
+                    'hook' => 'onFallback',
+                    'provider' => $from,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
      * Try providers in order; on failure retry each with linear backoff, then fall through.
      * When circuit breaking is enabled, tripped providers are skipped entirely.
      *
@@ -76,8 +141,11 @@ final class Relay
 
         $lastError = null;
         $allSkipped = true;
+        $chainNames = array_values($chain);
+        $chainCount = count($chainNames);
 
-        foreach ($chain as $name) {
+        for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
+            $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
             if ($provider === null) {
                 throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
@@ -124,17 +192,25 @@ final class Relay
                             break;
                         }
                     }
+                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
                         'error' => $e->getMessage(),
                     ]);
 
-                    if ($attempt < $this->maxRetries && $this->retryDelayMs > 0) {
-                        usleep($this->retryDelayMs * 1000);
+                    if ($delayMs > 0) {
+                        usleep($delayMs * 1000);
                     }
                 }
             }
+
+            $this->fireFallbackHooks(
+                $name,
+                $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                $lastError
+            );
         }
 
         if ($allSkipped) {
@@ -166,8 +242,11 @@ final class Relay
 
         $lastError = null;
         $allSkipped = true;
+        $chainNames = array_values($chain);
+        $chainCount = count($chainNames);
 
-        foreach ($chain as $name) {
+        for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
+            $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
             if ($provider === null) {
                 throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
@@ -207,14 +286,16 @@ final class Relay
                             break;
                         }
                     }
+                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.stream.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
                         'error' => $e->getMessage(),
                     ]);
 
-                    if ($attempt < $this->maxRetries && $this->retryDelayMs > 0) {
-                        usleep($this->retryDelayMs * 1000);
+                    if ($delayMs > 0) {
+                        usleep($delayMs * 1000);
                     }
                     continue;
                 }
@@ -230,10 +311,16 @@ final class Relay
                 ]);
 
                 yield $first;
-                $gen->next();
 
                 try {
-                    yield from $gen;
+                    // Delegate the rest of the stream. valid()-loop instead of
+                    // yield from: a single-chunk stream ends right after next(),
+                    // and yield from on a finished generator is an error.
+                    $gen->next();
+                    while ($gen->valid()) {
+                        yield $gen->current();
+                        $gen->next();
+                    }
                 } catch (\Throwable $e) {
                     if ($breaker !== null) {
                         $breaker->recordFailure();
@@ -243,6 +330,12 @@ final class Relay
 
                 return;
             }
+
+            $this->fireFallbackHooks(
+                $name,
+                $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                $lastError
+            );
         }
 
         if ($allSkipped) {
@@ -272,8 +365,11 @@ final class Relay
 
         $lastError = null;
         $attemptedAny = false;
+        $chainNames = array_values($chain);
+        $chainCount = count($chainNames);
 
-        foreach ($chain as $name) {
+        for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
+            $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
             if ($provider === null) {
                 throw new RelayException(sprintf('Provider "%s" is not registered.', $name));
@@ -322,6 +418,8 @@ final class Relay
                             break;
                         }
                     }
+                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat_json.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
@@ -329,11 +427,17 @@ final class Relay
                         'schema_violation' => $e instanceof SchemaViolationException,
                     ]);
 
-                    if ($attempt < $this->maxRetries && $this->retryDelayMs > 0) {
-                        usleep($this->retryDelayMs * 1000);
+                    if ($delayMs > 0) {
+                        usleep($delayMs * 1000);
                     }
                 }
             }
+
+            $this->fireFallbackHooks(
+                $name,
+                $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                $lastError
+            );
         }
 
         if (! $attemptedAny) {

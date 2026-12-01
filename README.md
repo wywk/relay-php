@@ -71,6 +71,7 @@ foreach ($relay->stream(
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
@@ -89,6 +90,26 @@ $relay = new Relay(2, 300, $psr3Logger, 3, 60000);
 ```
 
 状态流转：`closed → open（冷却中）→ half-open（试探）→ closed / 重新 open`。对应日志事件：`relay.circuit.open`（熔断打开）、`relay.circuit.skip`（跳过被熔断的 provider）。整条降级链全被熔断时抛 `All providers in the chain are currently circuit-broken.`，不会发起任何网络请求。注意：熔断打开（含试探失败重新打开）会立即终止当前 provider 的剩余重试。
+
+## 事件钩子
+
+`onRetry` / `onFallback` 覆盖 `chat()` / `chatJson()` / `stream()` 三个入口（流式只在首块前触发），可以注册多个监听器、链式调用：
+
+```php
+$relay = new Relay(2, 300)
+    ->onRetry(function (string $provider, int $attempt, Throwable $error, int $delayMs): void {
+        // 每次重试前触发；$delayMs 是即将等待的毫秒数
+        error_log("retrying {$provider} attempt #{$attempt}: {$error->getMessage()}");
+    })
+    ->onFallback(function (string $from, ?string $to, ?Throwable $error): void {
+        // 从 $from 降级切到 $to；链条耗尽时 $to 为 null
+        if ($to === null) {
+            error_log("chain exhausted at {$from}");
+        }
+    });
+```
+
+监听器抛出的异常会被吞掉并记为 `relay.hook.error` 日志，**不会打断请求流程**——钩子适合做旁路逻辑（监控、告警、记账），业务上强依赖的校验请放在请求前。
 
 ## 结构化输出（JSON Schema）
 
