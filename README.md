@@ -5,26 +5,28 @@
 [![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
 [![License](https://img.shields.io/packagist/l/relay-php/relay)](./LICENSE)
 
-框架无关的生产级 LLM 网关客户端。为 PHP 后台服务设计：国内模型优先，内置重试、降级链和结构化日志。
+**English** | [简体中文](./README.zh-CN.md)
 
-## 为什么做这个
+A framework-agnostic, production-ready LLM gateway client for PHP. Built for backend services: Chinese LLM providers first, with retries, fallback chains and structured logging baked in.
 
-现有的 PHP AI 库有两个空白：
+## Why this exists
 
-- **openai-php/client** 只绑定 OpenAI，切模型要重写代码。
-- **prism-php** 好用，但只在 Laravel 里跑得起来，且以海外模型为主。
+Existing PHP AI libraries leave two gaps:
 
-如果你写的是原生 PHP / Symfony / Slim 后台 API，想接 DeepSeek、通义、Kimi 还能自动降级——没有趁手的选择。Relay 填这个坑。
+- **openai-php/client** is bound to OpenAI — switching providers means rewriting code.
+- **prism-php** is nice, but only runs inside Laravel, and focuses on overseas models.
 
-## 安装
+If you write plain PHP / Symfony / Slim backend APIs and want DeepSeek, Qwen or Kimi with automatic failover — there was no good option. Relay fills that gap.
+
+## Installation
 
 ```bash
 composer require relay-php/relay
 ```
 
-要求 PHP 7.4+（推荐 8.1+）。ThinkPHP 6.x / 8.x 开箱即用，见下方集成说明。
+Requires PHP 7.4+ (8.1+ recommended). ThinkPHP 6.x / 8.x works out of the box — see the integration section below.
 
-## 快速开始
+## Quick start
 
 ```php
 use GuzzleHttp\Client;
@@ -48,23 +50,23 @@ $relay = (new Relay(2, 300))
     ));
 
 $response = $relay->chat(
-    ['deepseek', 'qwen', 'claude'], // 按优先级降级，跨协议混排
-    new ChatRequest('deepseek-chat', [Message::user('你好')]),
+    ['deepseek', 'qwen', 'claude'], // priority order, protocols can be mixed
+    new ChatRequest('deepseek-chat', [Message::user('Hello')]),
 );
 
 echo $response->content;
 ```
 
-协议差异（`x-api-key` 认证、顶层 system、content blocks、SSE 事件）由 provider 层映射掉，编排层只认 `Provider` 接口。
+Protocol differences (`x-api-key` auth, top-level system prompt, content blocks, SSE events) are mapped away at the provider layer — the orchestration layer only knows the `Provider` contract.
 
-## 流式输出
+## Streaming
 
-`stream()` 与 `chat()` 共用同一套重试 + 降级链，但按 SSE 逐块产出：
+`stream()` shares the same retry + fallback chain as `chat()`, but yields SSE chunks one by one:
 
 ```php
 foreach ($relay->stream(
     ['deepseek', 'qwen'],
-    new ChatRequest('deepseek-chat', [Message::user('用三句话介绍一下 PHP')]),
+    new ChatRequest('deepseek-chat', [Message::user('Introduce PHP in three sentences')]),
 ) as $delta) {
     if ($delta->content !== null) {
         echo $delta->content;
@@ -75,57 +77,57 @@ foreach ($relay->stream(
 }
 ```
 
-重试语义与 `chat()` 略有不同：**拿到首个增量块之前**失败会重试、降级；一旦开始输出就锁定 provider——流中途断掉会把异常抛给调用方，绝不重放已输出的内容。
+Retry semantics differ slightly from `chat()`: failures **before the first chunk** are retried and fall through; once output has started, the provider is locked — a mid-stream failure surfaces to the caller instead of replaying already-emitted content.
 
-## 特性
+## Features
 
-- **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
-- **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
-- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
-- **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
-- **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
-- **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
-- **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
-- **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
-- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
-- **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
-- **Token 统计** — 响应里带 `usage`，方便做成本控制。
+- **Framework-agnostic** — HTTP via Guzzle, logging via PSR-3, never touches any framework's service container.
+- **Laravel / Symfony bridges** — array-driven config, thin ServiceProvider / Bundle shells; framework packages are `suggest`-only, never forced.
+- **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models).
+- **Retry + fallback chain** — linear backoff per provider, automatic failover to the next one.
+- **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
+- **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream.
+- **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
+- **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started.
+- **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover.
+- **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
+- **Token usage** — every response carries `usage`.
 
-## 熔断器
+## Circuit breaker
 
-默认关闭。构造时传 `failureThreshold`（连续失败阈值）开启；provider 被熔断后直接跳过，不发请求，冷却期（默认 30 秒）后放一次试探请求，成功即恢复：
+Disabled by default. Pass `failureThreshold` to enable; a tripped provider is skipped entirely (no network call), then allowed one probe request after a cooldown (default 30 s):
 
 ```php
 // maxRetries, retryDelayMs, logger, failureThreshold, resetTimeoutMs
-// 连续失败 3 次熔断，60 秒后试探恢复
+// trip after 3 consecutive failures, probe after 60 s
 $relay = new Relay(2, 300, $psr3Logger, 3, 60000);
 ```
 
-状态流转：`closed → open（冷却中）→ half-open（试探）→ closed / 重新 open`。对应日志事件：`relay.circuit.open`（熔断打开）、`relay.circuit.skip`（跳过被熔断的 provider）。整条降级链全被熔断时抛 `All providers in the chain are currently circuit-broken.`，不会发起任何网络请求。注意：熔断打开（含试探失败重新打开）会立即终止当前 provider 的剩余重试。
+State machine: `closed → open (cooling) → half-open (probe) → closed / open again`. Log events: `relay.circuit.open` (breaker tripped), `relay.circuit.skip` (provider skipped). When every provider in the chain is broken, it throws `All providers in the chain are currently circuit-broken.` without any network request. Note: an open breaker (including a failed probe re-opening it) immediately stops the current provider's remaining retries.
 
-## 事件钩子
+## Event hooks
 
-`onRetry` / `onFallback` 覆盖 `chat()` / `chatJson()` / `stream()` 三个入口（流式只在首块前触发），可以注册多个监听器、链式调用：
+`onRetry` / `onFallback` cover `chat()` / `chatJson()` / `stream()` (streaming hooks fire only before the first chunk). Register multiple listeners, chainable:
 
 ```php
 $relay = new Relay(2, 300)
     ->onRetry(function (string $provider, int $attempt, Throwable $error, int $delayMs): void {
-        // 每次重试前触发；$delayMs 是即将等待的毫秒数
+        // fired before every retry; $delayMs is the upcoming wait in ms
         error_log("retrying {$provider} attempt #{$attempt}: {$error->getMessage()}");
     })
     ->onFallback(function (string $from, ?string $to, ?Throwable $error): void {
-        // 从 $from 降级切到 $to；链条耗尽时 $to 为 null
+        // fell through from $from to $to; $to is null when the chain is exhausted
         if ($to === null) {
             error_log("chain exhausted at {$from}");
         }
     });
 ```
 
-监听器抛出的异常会被吞掉并记为 `relay.hook.error` 日志，**不会打断请求流程**——钩子适合做旁路逻辑（监控、告警、记账），业务上强依赖的校验请放在请求前。
+Exceptions thrown by listeners are swallowed and logged as `relay.hook.error` — they never break the request flow. Hooks are for side-channel logic (monitoring, alerting, bookkeeping); put strict pre-request validation in your own code instead.
 
-## 结构化输出（JSON Schema）
+## Structured output (JSON Schema)
 
-`chatJson()` 用 JSON Schema 约束模型输出：请求自动带上 `response_format: json_schema`（OpenAI、DeepSeek、通义、vLLM 等均支持），响应做客户端校验（type / required / properties / enum / items，递归）。校验失败或非法 JSON 与网络错误同等对待——自动重试、自动切下一个 provider：
+`chatJson()` constrains model output with a JSON Schema: the request carries `response_format: json_schema` (supported by OpenAI, DeepSeek, Qwen, vLLM and more), and the response is validated client-side (type / required / properties / enum / items, recursive). Invalid JSON or violations are treated like network errors — automatic retry, automatic failover:
 
 ```php
 use Relay\DTO\JsonSchema;
@@ -140,43 +142,43 @@ $schema = [
     'required' => ['name', 'age'],
 ];
 
-// 返回校验通过的数组；模型连续吐坏 JSON 会抛 RelayException
+// returns the validated array; a model that keeps emitting bad JSON throws RelayException
 $data = $relay->chatJson(['deepseek', 'qwen'], $request, $schema);
 echo $data['name'];
 
-// 想复用同一个 ChatRequest，也可以把 schema 直接挂在请求上：
+// to reuse one ChatRequest, attach the schema to it directly:
 $request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, null,
     new JsonSchema('user_profile', $schema));
 ```
 
-校验失败的重试会在日志里输出 `relay.chat_json.retry` 事件，带 `schema_violation: true`，方便监控模型质量。
+Schema-violation retries emit a `relay.chat_json.retry` log event with `schema_violation: true` — handy for monitoring model quality.
 
-## Laravel / Symfony 桥接
+## Laravel / Symfony bridges
 
-核心是框架无关的 `RelayFactory`——从纯数组配置构建 Relay（校验 providers、装配重试/熔断/钩子），两个框架的桥接只是它的薄壳，配置项完全一致（见 `config/relay.php` 模板）。
+The core is the framework-agnostic `RelayFactory` — it builds a Relay from a plain array config (validates providers, wires retries / breaker / hooks). Both framework bridges are thin shells over it, with identical config keys (see the `config/relay.php` template).
 
-### Laravel（7.x–11.x 自动发现）
+### Laravel (7.x–11.x, auto-discovered)
 
-composer 安装后 ServiceProvider 自动注册（`extra.laravel.providers`）。发布配置并使用：
+The ServiceProvider registers itself via composer `extra.laravel.providers`. Publish the config and use:
 
 ```bash
 php artisan vendor:publish --tag=relay-config
 ```
 
 ```php
-// config/relay.php 里填 providers / chain / 熔断参数
-$relay = app('relay');                       // 或 app(Relay\Relay::class)
+// fill providers / chain / breaker settings in config/relay.php
+$relay = app('relay');                       // or app(Relay\Relay::class)
 $response = $relay->chat(Relay\RelayFactory::defaultChain(config('relay')), $request);
 
-// 或 facade 方式
+// or via the facade
 Relay\Integrations\Laravel\RelayFacade::chat($chain, $request);
 ```
 
-需要 `illuminate/support`（composer suggest，装了 Laravel 就有）。
+Requires `illuminate/support` (composer suggest — you already have it if Laravel is installed).
 
-### Symfony（5.4 / 6 / 7）
+### Symfony (5.4 / 6 / 7)
 
-`config/bundles.php` 注册 bundle，`config/packages/relay.yaml` 写配置：
+Register the bundle in `config/bundles.php`, configure in `config/packages/relay.yaml`:
 
 ```yaml
 relay:
@@ -187,11 +189,11 @@ relay:
     failure_threshold: 3
 ```
 
-容器内即为 `Relay\Relay`（别名 `relay`）。事件钩子和 PSR-3 logger 是运行时对象，用 compiler pass 或 decorator 配置。需要 `symfony/http-kernel` + `symfony/dependency-injection`（+ `symfony/config` 做配置校验）。
+The container exposes `Relay\Relay` (alias `relay`). Event hooks and a PSR-3 logger are runtime objects — wire them with a compiler pass or decorator. Requires `symfony/http-kernel` + `symfony/dependency-injection` (+ `symfony/config` for config validation).
 
-### 纯 PHP / 其他框架
+### Plain PHP / other frameworks
 
-直接用工厂：
+Use the factory directly:
 
 ```php
 $relay = Relay\RelayFactory::fromArray([
@@ -204,44 +206,44 @@ $relay = Relay\RelayFactory::fromArray([
 $relay->chat(Relay\RelayFactory::defaultChain($config), $request);
 ```
 
-## ThinkPHP 集成（6.x / 8.x）
+## ThinkPHP integration (6.x / 8.x)
 
-Relay 框架无关，composer 装进 TP 项目即可使用。TP 官方版本线为 5.0 / 5.1 / 6.0 / 8.0（没有 7.0），本库对两条线均已验证：
+Relay is framework-agnostic — composer install it into a TP project and use it. TP's official release lines are 5.0 / 5.1 / 6.0 / 8.0 (there is no 7.0); both current lines are verified:
 
-- **TP 8.x**（PHP 8.0+）：直接使用
-- **TP 6.x**（PHP 7.4+）：直接使用
+- **TP 8.x** (PHP 8.0+): works out of the box
+- **TP 6.x** (PHP 7.4+): works out of the box
 
-Relay 的日志走 PSR-3，TP 的日志系统是自己的 `think\Log`。内置适配器把 Relay 的结构化日志（`relay.chat.ok` / `relay.chat.retry`）直接写进 TP 日志：
+Relay logs via PSR-3, while TP ships its own `think\Log`. The built-in adapter pipes Relay's structured logs (`relay.chat.ok` / `relay.chat.retry`) straight into TP's log system:
 
 ```php
 use Relay\Integrations\ThinkPHP\ThinkLogAdapter;
 use Relay\Relay;
 use think\facade\Log;
 
-// 控制器或服务层中：
+// in a controller or service class:
 $relay = (new Relay(2, 300, new ThinkLogAdapter(Log::instance())))
     ->addProvider($deepseek)
     ->addProvider($qwen);
 ```
 
-适配器不静态引用任何 `think\*` 类（按 `record()` API duck-typing，TP6 与 TP8 签名一致），所以即使你的项目里没有装 think 框架也不会报错。也可以用 `app('log')` 从容器取日志服务。TP 日志级别与 PSR-3 一致（debug/info/warning/error/critical/alert/emergency），无需额外配置。
+The adapter never statically references `think\*` classes (it duck-types the `record()` API, whose signature is identical in TP6 and TP8), so it won't error even in projects without the framework. You can also resolve the logger with `app('log')`. TP log levels match PSR-3 (debug/info/warning/error/critical/alert/emergency) — no extra configuration.
 
-## 开发
+## Development
 
 ```bash
 composer install
 composer test
-php examples/basic.php      # 需要配置对应环境变量
-php examples/streaming.php  # 同上
+php examples/basic.php      # requires the corresponding env vars
+php examples/streaming.php  # same
 ```
 
-## API 稳定性（v1.0）
+## API stability (v1.0)
 
-自 v1.0.0 起，公开 API 进入稳定期，遵循 SemVer：
+As of v1.0.0 the public API is stable, following SemVer:
 
-- `Relay`（chat / stream / chatJson / addProvider / onRetry / onFallback）、`RelayFactory`、`Provider` 接口、全部 DTO（Message / ChatRequest / ChatResponse / Usage / StreamDelta / JsonSchema）、`StructuredOutput`、`CircuitBreaker`、两个 Provider 实现、ThinkPHP 日志桥接与 Laravel / Symfony 桥接——签名不再破坏性变更
-- 破坏性改动只出现在 2.0；新增功能以可选参数 / 新类追加
-- 定位边界：本库只做请求编排（重试、降级、熔断、流式、结构化输出、多协议适配），不做计费、配额、审计等业务逻辑——那些请通过 `onRetry` / `onFallback` 钩子在应用侧实现
+- `Relay` (chat / stream / chatJson / addProvider / onRetry / onFallback), `RelayFactory`, the `Provider` contract, all DTOs (Message / ChatRequest / ChatResponse / Usage / StreamDelta / JsonSchema), `StructuredOutput`, `CircuitBreaker`, both providers, and the ThinkPHP log bridge and Laravel / Symfony bridges — signatures will not change in breaking ways.
+- Breaking changes only in 2.0; new features ship as optional parameters or new classes.
+- Scope boundary: this library does request orchestration only (retries, fallback, circuit breaking, streaming, structured output, protocol adaptation) — no billing, quotas or audit logic. Implement those in your app via the `onRetry` / `onFallback` hooks.
 
 ## License
 

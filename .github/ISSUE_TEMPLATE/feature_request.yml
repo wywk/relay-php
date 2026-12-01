@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest a capability or improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do, and what is missing? Concrete use cases help more than feature lists.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: API sketch or behavior description, if you have one.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      description: Relay does request orchestration only (retries, fallback, circuit breaking, streaming, structured output, protocol adaptation).
+      options:
+        - label: This feature is request orchestration, not billing / quotas / audit / proxy caching
+          required: true

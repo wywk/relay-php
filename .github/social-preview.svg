@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="1" stop-color="#161f2e"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#58a6ff"/>
+      <stop offset="1" stop-color="#3fb950"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+
+  <!-- fallback chain motif: app -> [P1 down, P2 up] -->
+  <g stroke="#30363d" stroke-width="2" fill="none">
+    <path d="M 190 430 H 320"/>
+    <path d="M 470 430 H 560"/>
+    <path d="M 560 430 C 600 430 610 320 660 320"/>
+  </g>
+  <circle cx="150" cy="430" r="34" fill="#1f6feb" opacity="0.25"/>
+  <circle cx="150" cy="430" r="26" fill="#58a6ff"/>
+  <rect x="320" y="398" width="150" height="64" rx="12" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+  <circle cx="395" cy="430" r="10" fill="#f85149"/>
+  <rect x="560" y="288" width="150" height="64" rx="12" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+  <circle cx="635" cy="320" r="10" fill="#3fb950"/>
+  <path d="M 710 320 H 790" stroke="#30363d" stroke-width="2" fill="none"/>
+  <rect x="790" y="288" width="150" height="64" rx="12" fill="#21262d" stroke="#30363d" stroke-width="2"/>
+  <circle cx="865" cy="320" r="10" fill="#3fb950"/>
+
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" fill="#e6edf3">
+    <text x="140" y="205" font-size="150" font-weight="700" letter-spacing="2">Relay</text>
+    <rect x="146" y="242" width="210" height="8" rx="4" fill="url(#accent)"/>
+    <text x="145" y="312" font-size="38" fill="#9da7b3">Framework-agnostic LLM gateway client for PHP</text>
+
+    <text x="975" y="212" font-size="30" font-weight="600" fill="#58a6ff">composer</text>
+    <text x="975" y="248" font-size="30" font-weight="600" fill="#e6edf3">require</text>
+    <text x="975" y="284" font-size="30" font-weight="600" fill="#3fb950">relay-php/relay</text>
+  </g>
+
+  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="26" fill="#9da7b3">
+    <text x="150" y="540">Retry &amp; Fallback</text>
+    <text x="370" y="540">·</text>
+    <text x="400" y="540">Circuit Breaker</text>
+    <text x="625" y="540">·</text>
+    <text x="655" y="540">Streaming</text>
+    <text x="810" y="540">·</text>
+    <text x="840" y="540">Structured Output</text>
+    <text x="1090" y="540">·</text>
+    <text x="1115" y="540">OpenAI</text>
+    <text x="1260" y="540">+</text>
+    <text x="150" y="585" font-size="26" fill="#6e7681">PHP 7.4 – 8.3 · Laravel · Symfony · ThinkPHP · Anthropic</text>
+  </g>
+</svg>

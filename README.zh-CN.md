@@ -1,0 +1,250 @@
+# Relay
+
+[![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
+[![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
+[![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
+[![License](https://img.shields.io/packagist/l/relay-php/relay)](./LICENSE)
+
+[English](./README.md) | **简体中文**
+
+框架无关的生产级 LLM 网关客户端。为 PHP 后台服务设计：国内模型优先，内置重试、降级链和结构化日志。
+
+## 为什么做这个
+
+现有的 PHP AI 库有两个空白：
+
+- **openai-php/client** 只绑定 OpenAI，切模型要重写代码。
+- **prism-php** 好用，但只在 Laravel 里跑得起来，且以海外模型为主。
+
+如果你写的是原生 PHP / Symfony / Slim 后台 API，想接 DeepSeek、通义、Kimi 还能自动降级——没有趁手的选择。Relay 填这个坑。
+
+## 安装
+
+```bash
+composer require relay-php/relay
+```
+
+要求 PHP 7.4+（推荐 8.1+）。ThinkPHP 6.x / 8.x 开箱即用，见下方集成说明。
+
+## 快速开始
+
+```php
+use GuzzleHttp\Client;
+use Relay\DTO\ChatRequest;
+use Relay\DTO\Message;
+use Relay\Providers\AnthropicProvider;
+use Relay\Providers\OpenAICompatibleProvider;
+use Relay\Relay;
+
+$http = new Client(['timeout' => 30]);
+
+$relay = (new Relay(2, 300))
+    ->addProvider(new OpenAICompatibleProvider(
+        'deepseek', getenv('DEEPSEEK_API_KEY'), 'https://api.deepseek.com/v1', $http
+    ))
+    ->addProvider(new OpenAICompatibleProvider(
+        'qwen', getenv('DASHSCOPE_API_KEY'), 'https://dashscope.aliyuncs.com/compatible-mode/v1', $http
+    ))
+    ->addProvider(new AnthropicProvider(
+        'claude', getenv('ANTHROPIC_API_KEY'), 'https://api.anthropic.com/v1', $http
+    ));
+
+$response = $relay->chat(
+    ['deepseek', 'qwen', 'claude'], // 按优先级降级，跨协议混排
+    new ChatRequest('deepseek-chat', [Message::user('你好')]),
+);
+
+echo $response->content;
+```
+
+协议差异（`x-api-key` 认证、顶层 system、content blocks、SSE 事件）由 provider 层映射掉，编排层只认 `Provider` 接口。
+
+## 流式输出
+
+`stream()` 与 `chat()` 共用同一套重试 + 降级链，但按 SSE 逐块产出：
+
+```php
+foreach ($relay->stream(
+    ['deepseek', 'qwen'],
+    new ChatRequest('deepseek-chat', [Message::user('用三句话介绍一下 PHP')]),
+) as $delta) {
+    if ($delta->content !== null) {
+        echo $delta->content;
+    }
+    if ($delta->usage !== null) {
+        echo PHP_EOL.'[tokens] '.$delta->usage->totalTokens.PHP_EOL;
+    }
+}
+```
+
+重试语义与 `chat()` 略有不同：**拿到首个增量块之前**失败会重试、降级；一旦开始输出就锁定 provider——流中途断掉会把异常抛给调用方，绝不重放已输出的内容。
+
+## 特性
+
+- **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
+- **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
+- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
+- **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
+- **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
+- **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
+- **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
+- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
+- **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
+- **Token 统计** — 响应里带 `usage`，方便做成本控制。
+
+## 熔断器
+
+默认关闭。构造时传 `failureThreshold`（连续失败阈值）开启；provider 被熔断后直接跳过，不发请求，冷却期（默认 30 秒）后放一次试探请求，成功即恢复：
+
+```php
+// maxRetries, retryDelayMs, logger, failureThreshold, resetTimeoutMs
+// 连续失败 3 次熔断，60 秒后试探恢复
+$relay = new Relay(2, 300, $psr3Logger, 3, 60000);
+```
+
+状态流转：`closed → open（冷却中）→ half-open（试探）→ closed / 重新 open`。对应日志事件：`relay.circuit.open`（熔断打开）、`relay.circuit.skip`（跳过被熔断的 provider）。整条降级链全被熔断时抛 `All providers in the chain are currently circuit-broken.`，不会发起任何网络请求。注意：熔断打开（含试探失败重新打开）会立即终止当前 provider 的剩余重试。
+
+## 事件钩子
+
+`onRetry` / `onFallback` 覆盖 `chat()` / `chatJson()` / `stream()` 三个入口（流式只在首块前触发），可以注册多个监听器、链式调用：
+
+```php
+$relay = new Relay(2, 300)
+    ->onRetry(function (string $provider, int $attempt, Throwable $error, int $delayMs): void {
+        // 每次重试前触发；$delayMs 是即将等待的毫秒数
+        error_log("retrying {$provider} attempt #{$attempt}: {$error->getMessage()}");
+    })
+    ->onFallback(function (string $from, ?string $to, ?Throwable $error): void {
+        // 从 $from 降级切到 $to；链条耗尽时 $to 为 null
+        if ($to === null) {
+            error_log("chain exhausted at {$from}");
+        }
+    });
+```
+
+监听器抛出的异常会被吞掉并记为 `relay.hook.error` 日志，**不会打断请求流程**——钩子适合做旁路逻辑（监控、告警、记账），业务上强依赖的校验请放在请求前。
+
+## 结构化输出（JSON Schema）
+
+`chatJson()` 用 JSON Schema 约束模型输出：请求自动带上 `response_format: json_schema`（OpenAI、DeepSeek、通义、vLLM 等均支持），响应做客户端校验（type / required / properties / enum / items，递归）。校验失败或非法 JSON 与网络错误同等对待——自动重试、自动切下一个 provider：
+
+```php
+use Relay\DTO\JsonSchema;
+
+$schema = [
+    'type' => 'object',
+    'properties' => [
+        'name' => ['type' => 'string'],
+        'age'  => ['type' => 'integer'],
+        'role' => ['type' => 'string', 'enum' => ['admin', 'member']],
+    ],
+    'required' => ['name', 'age'],
+];
+
+// 返回校验通过的数组；模型连续吐坏 JSON 会抛 RelayException
+$data = $relay->chatJson(['deepseek', 'qwen'], $request, $schema);
+echo $data['name'];
+
+// 想复用同一个 ChatRequest，也可以把 schema 直接挂在请求上：
+$request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, null,
+    new JsonSchema('user_profile', $schema));
+```
+
+校验失败的重试会在日志里输出 `relay.chat_json.retry` 事件，带 `schema_violation: true`，方便监控模型质量。
+
+## Laravel / Symfony 桥接
+
+核心是框架无关的 `RelayFactory`——从纯数组配置构建 Relay（校验 providers、装配重试/熔断/钩子），两个框架的桥接只是它的薄壳，配置项完全一致（见 `config/relay.php` 模板）。
+
+### Laravel（7.x–11.x 自动发现）
+
+composer 安装后 ServiceProvider 自动注册（`extra.laravel.providers`）。发布配置并使用：
+
+```bash
+php artisan vendor:publish --tag=relay-config
+```
+
+```php
+// config/relay.php 里填 providers / chain / 熔断参数
+$relay = app('relay');                       // 或 app(Relay\Relay::class)
+$response = $relay->chat(Relay\RelayFactory::defaultChain(config('relay')), $request);
+
+// 或 facade 方式
+Relay\Integrations\Laravel\RelayFacade::chat($chain, $request);
+```
+
+需要 `illuminate/support`（composer suggest，装了 Laravel 就有）。
+
+### Symfony（5.4 / 6 / 7）
+
+`config/bundles.php` 注册 bundle，`config/packages/relay.yaml` 写配置：
+
+```yaml
+relay:
+    providers:
+        - { name: deepseek, api_key: '%env(DEEPSEEK_API_KEY)%', base_uri: 'https://api.deepseek.com/v1' }
+        - { name: qwen, api_key: '%env(DASHSCOPE_API_KEY)%', base_uri: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+    chain: [deepseek, qwen]
+    failure_threshold: 3
+```
+
+容器内即为 `Relay\Relay`（别名 `relay`）。事件钩子和 PSR-3 logger 是运行时对象，用 compiler pass 或 decorator 配置。需要 `symfony/http-kernel` + `symfony/dependency-injection`（+ `symfony/config` 做配置校验）。
+
+### 纯 PHP / 其他框架
+
+直接用工厂：
+
+```php
+$relay = Relay\RelayFactory::fromArray([
+    'providers' => [
+        ['name' => 'deepseek', 'api_key' => $key, 'base_uri' => 'https://api.deepseek.com/v1'],
+        ['name' => 'claude', 'type' => 'anthropic', 'api_key' => $key2, 'base_uri' => 'https://api.anthropic.com/v1'],
+    ],
+    'failure_threshold' => 3,
+]);
+$relay->chat(Relay\RelayFactory::defaultChain($config), $request);
+```
+
+## ThinkPHP 集成（6.x / 8.x）
+
+Relay 框架无关，composer 装进 TP 项目即可使用。TP 官方版本线为 5.0 / 5.1 / 6.0 / 8.0（没有 7.0），本库对两条线均已验证：
+
+- **TP 8.x**（PHP 8.0+）：直接使用
+- **TP 6.x**（PHP 7.4+）：直接使用
+
+Relay 的日志走 PSR-3，TP 的日志系统是自己的 `think\Log`。内置适配器把 Relay 的结构化日志（`relay.chat.ok` / `relay.chat.retry`）直接写进 TP 日志：
+
+```php
+use Relay\Integrations\ThinkPHP\ThinkLogAdapter;
+use Relay\Relay;
+use think\facade\Log;
+
+// 控制器或服务层中：
+$relay = (new Relay(2, 300, new ThinkLogAdapter(Log::instance())))
+    ->addProvider($deepseek)
+    ->addProvider($qwen);
+```
+
+适配器不静态引用任何 `think\*` 类（按 `record()` API duck-typing，TP6 与 TP8 签名一致），所以即使你的项目里没有装 think 框架也不会报错。也可以用 `app('log')` 从容器取日志服务。TP 日志级别与 PSR-3 一致（debug/info/warning/error/critical/alert/emergency），无需额外配置。
+
+## 开发
+
+```bash
+composer install
+composer test
+php examples/basic.php      # 需要配置对应环境变量
+php examples/streaming.php  # 同上
+```
+
+## API 稳定性（v1.0）
+
+自 v1.0.0 起，公开 API 进入稳定期，遵循 SemVer：
+
+- `Relay`（chat / stream / chatJson / addProvider / onRetry / onFallback）、`RelayFactory`、`Provider` 接口、全部 DTO（Message / ChatRequest / ChatResponse / Usage / StreamDelta / JsonSchema）、`StructuredOutput`、`CircuitBreaker`、两个 Provider 实现、ThinkPHP 日志桥接与 Laravel / Symfony 桥接——签名不再破坏性变更
+- 破坏性改动只出现在 2.0；新增功能以可选参数 / 新类追加
+- 定位边界：本库只做请求编排（重试、降级、熔断、流式、结构化输出、多协议适配），不做计费、配额、审计等业务逻辑——那些请通过 `onRetry` / `onFallback` 钩子在应用侧实现
+
+## License
+
+MIT

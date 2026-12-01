@@ -1,0 +1,50 @@
+name: Bug report
+description: Report something that behaves incorrectly
+labels: [bug]
+body:
+  - type: dropdown
+    id: php-version
+    attributes:
+      label: PHP version
+      options:
+        - '7.4'
+        - '8.0'
+        - '8.1'
+        - '8.2'
+        - '8.3'
+        - other
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider(s) involved
+      options:
+        - OpenAI-compatible (DeepSeek / Qwen / Moonshot / Zhipu / Ollama / vLLM / ...)
+        - Anthropic
+        - Orchestration only (retry / fallback / circuit breaker)
+        - Framework bridge (Laravel / Symfony / ThinkPHP)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code or a failing test. Repro scripts that call real APIs are fine as long as no API keys are included.
+      placeholder: |
+        $relay = ...;
+        $relay->chat(['deepseek'], new ChatRequest(...));
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      description: What did you expect to happen, and what happened instead? Paste relevant relay.* log events if any.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Framework (Laravel / Symfony / ThinkPHP version), Guzzle version, anything else relevant.
