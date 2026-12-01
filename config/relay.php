@@ -1,0 +1,43 @@
+<?php
+
+// Template for config/relay.php in a Laravel app (published via vendor:publish),
+// and a reference for Symfony packages/relay.yaml and plain PHP apps.
+
+return [
+    // OpenAI-compatible providers, tried by chain order on failure.
+    'providers' => [
+        [
+            'name' => 'deepseek',
+            'api_key' => env('DEEPSEEK_API_KEY', ''),
+            'base_uri' => 'https://api.deepseek.com/v1',
+        ],
+        [
+            'name' => 'qwen',
+            'api_key' => env('DASHSCOPE_API_KEY', ''),
+            'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        ],
+    ],
+
+    // Explicit chain; defaults to the provider order above.
+    'chain' => ['deepseek', 'qwen'],
+
+    // Retries per provider with linear backoff.
+    'max_retries' => 2,
+    'retry_delay_ms' => 300,
+
+    // Circuit breaker: 0 disables. N consecutive failures skip the provider
+    // for reset_timeout_ms, then one probe request is allowed.
+    'failure_threshold' => 3,
+    'reset_timeout_ms' => 60000,
+
+    // Guzzle request timeout in seconds.
+    'timeout' => 30,
+
+    // PSR-3 logger instance (Laravel: new ThinkLogAdapter-less — use the
+    // framework logger directly, or Relay\Integrations\ThinkPHP\ThinkLogAdapter on TP).
+    // 'logger' => app('log'),
+
+    // Event hooks (callables). See README "事件钩子".
+    // 'on_retry' => null,
+    // 'on_fallback' => null,
+];

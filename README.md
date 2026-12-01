@@ -69,6 +69,7 @@ foreach ($relay->stream(
 ## 特性
 
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
+- **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
@@ -138,6 +139,59 @@ $request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, 
 ```
 
 校验失败的重试会在日志里输出 `relay.chat_json.retry` 事件，带 `schema_violation: true`，方便监控模型质量。
+
+## Laravel / Symfony 桥接
+
+核心是框架无关的 `RelayFactory`——从纯数组配置构建 Relay（校验 providers、装配重试/熔断/钩子），两个框架的桥接只是它的薄壳，配置项完全一致（见 `config/relay.php` 模板）。
+
+### Laravel（7.x–11.x 自动发现）
+
+composer 安装后 ServiceProvider 自动注册（`extra.laravel.providers`）。发布配置并使用：
+
+```bash
+php artisan vendor:publish --tag=relay-config
+```
+
+```php
+// config/relay.php 里填 providers / chain / 熔断参数
+$relay = app('relay');                       // 或 app(Relay\Relay::class)
+$response = $relay->chat(Relay\RelayFactory::defaultChain(config('relay')), $request);
+
+// 或 facade 方式
+Relay\Integrations\Laravel\RelayFacade::chat($chain, $request);
+```
+
+需要 `illuminate/support`（composer suggest，装了 Laravel 就有）。
+
+### Symfony（5.4 / 6 / 7）
+
+`config/bundles.php` 注册 bundle，`config/packages/relay.yaml` 写配置：
+
+```yaml
+relay:
+    providers:
+        - { name: deepseek, api_key: '%env(DEEPSEEK_API_KEY)%', base_uri: 'https://api.deepseek.com/v1' }
+        - { name: qwen, api_key: '%env(DASHSCOPE_API_KEY)%', base_uri: 'https://dashscope.aliyuncs.com/compatible-mode/v1' }
+    chain: [deepseek, qwen]
+    failure_threshold: 3
+```
+
+容器内即为 `Relay\Relay`（别名 `relay`）。事件钩子和 PSR-3 logger 是运行时对象，用 compiler pass 或 decorator 配置。需要 `symfony/http-kernel` + `symfony/dependency-injection`（+ `symfony/config` 做配置校验）。
+
+### 纯 PHP / 其他框架
+
+直接用工厂：
+
+```php
+$relay = Relay\RelayFactory::fromArray([
+    'providers' => [
+        ['name' => 'deepseek', 'api_key' => $key, 'base_uri' => 'https://api.deepseek.com/v1'],
+        ['name' => 'qwen', 'api_key' => $key2, 'base_uri' => '...'],
+    ],
+    'failure_threshold' => 3,
+]);
+$relay->chat(Relay\RelayFactory::defaultChain($config), $request);
+```
 
 ## ThinkPHP 集成（6.x / 8.x）
 

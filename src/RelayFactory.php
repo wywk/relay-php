@@ -1,0 +1,142 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay;
+
+use GuzzleHttp\Client;
+use GuzzleHttp\ClientInterface;
+use Psr\Log\LoggerInterface;
+use Relay\DTO\Message;
+use Relay\Exceptions\RelayException;
+use Relay\Providers\OpenAICompatibleProvider;
+
+/**
+ * Builds a Relay instance from a plain array config, so framework bridges
+ * (Laravel, Symfony) and plain PHP apps share one code path.
+ *
+ * Config shape:
+ * [
+ *     'providers' => [
+ *         ['name' => 'deepseek', 'api_key' => '...', 'base_uri' => 'https://api.deepseek.com/v1'],
+ *         ['name' => 'qwen', 'api_key' => '...', 'base_uri' => '...', 'client' => ?ClientInterface],
+ *     ],
+ *     'chain' => ['deepseek', 'qwen'],        // optional, defaults to providers order
+ *     'max_retries' => 2,
+ *     'retry_delay_ms' => 300,
+ *     'failure_threshold' => 0,               // > 0 enables the circuit breaker
+ *     'reset_timeout_ms' => 30000,
+ *     'timeout' => 30,                        // Guzzle timeout seconds
+ *     'logger' => ?LoggerInterface,
+ *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
+ *     'on_fallback' => ?callable(string $from, ?string $to, ?Throwable $e),
+ * ]
+ */
+final class RelayFactory
+{
+    /**
+     * @param array<string, mixed> $config
+     */
+    public static function fromArray(array $config): Relay
+    {
+        $providers = isset($config['providers']) && is_array($config['providers'])
+            ? $config['providers']
+            : null;
+
+        if ($providers === null || $providers === []) {
+            throw new RelayException('Relay config error: "providers" must be a non-empty array.');
+        }
+
+        $logger = isset($config['logger']) && $config['logger'] instanceof LoggerInterface
+            ? $config['logger']
+            : null;
+
+        $relay = new Relay(
+            isset($config['max_retries']) ? (int) $config['max_retries'] : 2,
+            isset($config['retry_delay_ms']) ? (int) $config['retry_delay_ms'] : 300,
+            $logger,
+            isset($config['failure_threshold']) ? (int) $config['failure_threshold'] : 0,
+            isset($config['reset_timeout_ms']) ? (int) $config['reset_timeout_ms'] : 30000
+        );
+
+        foreach (array_values($providers) as $index => $item) {
+            $relay->addProvider(self::buildProvider($item, $index, $config));
+        }
+
+        if (isset($config['on_retry']) && is_callable($config['on_retry'])) {
+            $relay->onRetry($config['on_retry']);
+        }
+        if (isset($config['on_fallback']) && is_callable($config['on_fallback'])) {
+            $relay->onFallback($config['on_fallback']);
+        }
+
+        return $relay;
+    }
+
+    /**
+     * The provider chain to use for calls: explicit "chain" config, or the
+     * provider order as declared.
+     *
+     * @param array<string, mixed> $config
+     * @return list<string>
+     */
+    public static function defaultChain(array $config): array
+    {
+        if (isset($config['chain']) && is_array($config['chain']) && $config['chain'] !== []) {
+            return array_values($config['chain']);
+        }
+
+        $providers = isset($config['providers']) && is_array($config['providers'])
+            ? $config['providers']
+            : [];
+
+        $names = [];
+        foreach ($providers as $item) {
+            if (is_array($item) && isset($item['name']) && is_string($item['name']) && $item['name'] !== '') {
+                $names[] = $item['name'];
+            }
+        }
+
+        if ($names === []) {
+            throw new RelayException('Relay config error: cannot derive a provider chain.');
+        }
+
+        return $names;
+    }
+
+    /**
+     * Convenience: build a single Message::user from plain text.
+     */
+    public static function userMessage(string $content): Message
+    {
+        return Message::user($content);
+    }
+
+    /**
+     * @param mixed $item
+     * @param array<string, mixed> $config
+     */
+    private static function buildProvider($item, int $index, array $config): OpenAICompatibleProvider
+    {
+        if (! is_array($item)) {
+            throw new RelayException(sprintf('Relay config error: providers[%d] must be an array.', $index));
+        }
+
+        foreach (['name', 'api_key', 'base_uri'] as $required) {
+            if (! isset($item[$required]) || ! is_string($item[$required]) || trim($item[$required]) === '') {
+                throw new RelayException(
+                    sprintf('Relay config error: providers[%d] is missing a non-empty "%s".', $index, $required)
+                );
+            }
+        }
+
+        $client = isset($item['client']) && $item['client'] instanceof ClientInterface
+            ? $item['client']
+            : new Client([
+                'base_uri' => $item['base_uri'],
+                'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
+            ]);
+
+        return new OpenAICompatibleProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+    }
+}
