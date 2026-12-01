@@ -230,6 +230,14 @@ php examples/basic.php      # 需要配置对应环境变量
 php examples/streaming.php  # 同上
 ```
 
+## API 稳定性（v1.0）
+
+自 v1.0.0 起，公开 API 进入稳定期，遵循 SemVer：
+
+- `Relay`（chat / stream / chatJson / addProvider / onRetry / onFallback）、`RelayFactory`、`Provider` 接口、全部 DTO（Message / ChatRequest / ChatResponse / Usage / StreamDelta / JsonSchema）、`StructuredOutput`、`CircuitBreaker`、两个 Provider 实现、ThinkPHP 日志桥接与 Laravel / Symfony 桥接——签名不再破坏性变更
+- 破坏性改动只出现在 2.0；新增功能以可选参数 / 新类追加
+- 定位边界：本库只做请求编排（重试、降级、熔断、流式、结构化输出、多协议适配），不做计费、配额、审计等业务逻辑——那些请通过 `onRetry` / `onFallback` 钩子在应用侧实现
+
 ## License
 
 MIT
