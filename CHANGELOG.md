@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-01
+
+### Changed
+
+- No functional changes — this release validates the automated release
+  workflow (tag push → GitHub Release with CHANGELOG-derived notes).
+
 ## [1.1.0] - 2026-12-01
 
 ### Added
