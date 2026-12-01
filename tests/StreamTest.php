@@ -56,7 +56,13 @@ final class StreamTest extends TestCase
         $stack = HandlerStack::create($mock);
         $stack->push(Middleware::history($requests));
 
-        $relay = (new Relay())->addProvider($this->provider('deepseek', $stack));
+        $provider = new OpenAICompatibleProvider(
+            'deepseek',
+            'test-key',
+            'https://api.example.com/v1',
+            new Client(['handler' => $stack]),
+        );
+        $relay = (new Relay())->addProvider($provider);
 
         foreach ($relay->stream(['deepseek'], $this->request()) as $delta) {
             // drain
@@ -77,7 +83,7 @@ final class StreamTest extends TestCase
             $this->sseResponse($this->sampleSse()),
         ]);
 
-        $relay = (new Relay(maxRetries: 1, retryDelayMs: 0))
+        $relay = (new Relay(1, 0))
             ->addProvider($this->provider('deepseek', $mock));
 
         $deltas = iterator_to_array($relay->stream(['deepseek'], $this->request()), false);
@@ -97,7 +103,7 @@ final class StreamTest extends TestCase
             $this->sseResponse($this->sampleSse()),
         ]);
 
-        $relay = (new Relay(maxRetries: 2, retryDelayMs: 0))
+        $relay = (new Relay(2, 0))
             ->addProvider($this->provider('primary', $primary))
             ->addProvider($this->provider('backup', $backup));
 
@@ -123,7 +129,7 @@ final class StreamTest extends TestCase
             $this->sseResponse($this->sampleSse()),
         ]);
 
-        $relay = (new Relay(maxRetries: 2, retryDelayMs: 0))
+        $relay = (new Relay(2, 0))
             ->addProvider($this->provider('deepseek', $mock));
 
         $chunks = [];
@@ -132,7 +138,7 @@ final class StreamTest extends TestCase
                 $chunks[] = $delta;
             }
             self::fail('Expected an exception once the stream breaks mid-way.');
-        } catch (RelayException) {
+        } catch (RelayException $e) {
             // mid-stream failures surface to the caller — never replayed
         }
 
@@ -147,7 +153,7 @@ final class StreamTest extends TestCase
             new Response(500, [], 'down'),
         ]);
 
-        $relay = (new Relay(maxRetries: 1, retryDelayMs: 0))
+        $relay = (new Relay(1, 0))
             ->addProvider($this->provider('deepseek', $mock));
 
         $this->expectException(RelayException::class);
@@ -177,15 +183,13 @@ final class StreamTest extends TestCase
         return new ChatRequest('deepseek-chat', [Message::user('hi')]);
     }
 
-    private function provider(string $name, MockHandler|HandlerStack $handlerOrMock): OpenAICompatibleProvider
+    private function provider(string $name, MockHandler $mock): OpenAICompatibleProvider
     {
-        $stack = $handlerOrMock instanceof HandlerStack ? $handlerOrMock : HandlerStack::create($handlerOrMock);
-
         return new OpenAICompatibleProvider(
             $name,
             'test-key',
             'https://api.example.com/v1',
-            new Client(['handler' => $stack]),
+            new Client(['handler' => HandlerStack::create($mock)]),
         );
     }
 }

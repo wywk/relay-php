@@ -6,22 +6,27 @@ namespace Relay\DTO;
 
 final class ChatResponse
 {
-    public readonly string $content;
+    /** @var string */
+    public string $content;
 
-    public readonly string $model;
+    /** @var string */
+    public string $model;
 
-    public readonly ?string $provider;
+    /** @var string|null */
+    public ?string $provider;
 
-    public readonly ?Usage $usage;
+    /** @var Usage|null */
+    public ?Usage $usage;
 
-    public readonly ?string $requestId;
+    /** @var string|null */
+    public ?string $requestId;
 
     public function __construct(
         string $content,
         string $model,
         ?string $provider = null,
         ?Usage $usage = null,
-        ?string $requestId = null,
+        ?string $requestId = null
     ) {
         $this->content = $content;
         $this->model = $model;
@@ -33,11 +38,11 @@ final class ChatResponse
     public static function fromOpenAIArray(array $data, string $provider): self
     {
         return new self(
-            content: (string) ($data['choices'][0]['message']['content'] ?? ''),
-            model: (string) ($data['model'] ?? ''),
-            provider: $provider,
-            usage: isset($data['usage']) ? Usage::fromArray($data['usage']) : null,
-            requestId: isset($data['id']) ? (string) $data['id'] : null,
+            (string) ($data['choices'][0]['message']['content'] ?? ''),
+            (string) ($data['model'] ?? ''),
+            $provider,
+            isset($data['usage']) ? Usage::fromArray($data['usage']) : null,
+            isset($data['id']) ? (string) $data['id'] : null
         );
     }
 }

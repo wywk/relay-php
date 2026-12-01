@@ -13,22 +13,27 @@ namespace Relay\DTO;
  */
 final class StreamDelta
 {
-    public readonly ?string $content;
+    /** @var string|null */
+    public ?string $content;
 
-    public readonly ?string $role;
+    /** @var string|null */
+    public ?string $role;
 
-    public readonly ?string $finishReason;
+    /** @var string|null */
+    public ?string $finishReason;
 
-    public readonly ?Usage $usage;
+    /** @var Usage|null */
+    public ?Usage $usage;
 
-    public readonly ?string $provider;
+    /** @var string|null */
+    public ?string $provider;
 
     public function __construct(
         ?string $content = null,
         ?string $role = null,
         ?string $finishReason = null,
         ?Usage $usage = null,
-        ?string $provider = null,
+        ?string $provider = null
     ) {
         $this->content = $content;
         $this->role = $role;
@@ -42,13 +47,11 @@ final class StreamDelta
         $choice = $chunk['choices'][0] ?? null;
 
         return new self(
-            content: $choice['delta']['content'] ?? null,
-            role: $choice['delta']['role'] ?? null,
-            finishReason: $choice['finish_reason'] ?? null,
-            usage: isset($chunk['usage']) && is_array($chunk['usage'])
-                ? Usage::fromArray($chunk['usage'])
-                : null,
-            provider: $provider,
+            $choice['delta']['content'] ?? null,
+            $choice['delta']['role'] ?? null,
+            $choice['finish_reason'] ?? null,
+            isset($chunk['usage']) && is_array($chunk['usage']) ? Usage::fromArray($chunk['usage']) : null,
+            $provider
         );
     }
 }

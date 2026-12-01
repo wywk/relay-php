@@ -12,7 +12,7 @@ use Relay\Relay;
 
 $http = new Client(['timeout' => 30]);
 
-$relay = (new Relay(maxRetries: 2, retryDelayMs: 300))
+$relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
         'deepseek',
         getenv('DEEPSEEK_API_KEY') ?: 'sk-xxx',
@@ -32,4 +32,8 @@ $response = $relay->chat(
 );
 
 echo $response->content.PHP_EOL;
-echo sprintf('provider=%s tokens=%d'.PHP_EOL, $response->provider, $response->usage?->totalTokens ?? 0);
+echo sprintf(
+    'provider=%s tokens=%d'.PHP_EOL,
+    (string) $response->provider,
+    $response->usage !== null ? $response->usage->totalTokens : 0,
+);

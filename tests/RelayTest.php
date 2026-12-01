@@ -33,7 +33,7 @@ final class RelayTest extends TestCase
 
         self::assertSame('你好', $response->content);
         self::assertSame('deepseek', $response->provider);
-        self::assertSame(15, $response->usage?->totalTokens);
+        self::assertSame(15, $response->usage !== null ? $response->usage->totalTokens : null);
         self::assertSame('chatcmpl-123', $response->requestId);
     }
 
@@ -47,7 +47,7 @@ final class RelayTest extends TestCase
             ], JSON_THROW_ON_ERROR)),
         ]);
 
-        $relay = new Relay(maxRetries: 1, retryDelayMs: 0);
+        $relay = new Relay(1, 0);
         $relay->addProvider($this->provider('qwen', $mock));
 
         $response = $relay->chat(['qwen'], new ChatRequest('qwen-plus', [Message::user('hi')]));
@@ -70,7 +70,7 @@ final class RelayTest extends TestCase
             ], JSON_THROW_ON_ERROR)),
         ]);
 
-        $relay = new Relay(maxRetries: 2, retryDelayMs: 0);
+        $relay = new Relay(2, 0);
         $relay->addProvider($this->provider('primary', $primary));
         $relay->addProvider($this->provider('backup', $backup));
 
@@ -87,7 +87,7 @@ final class RelayTest extends TestCase
             new Response(500, [], 'down'),
         ]);
 
-        $relay = new Relay(maxRetries: 1, retryDelayMs: 0);
+        $relay = new Relay(1, 0);
         $relay->addProvider($this->provider('deepseek', $mock));
 
         $this->expectException(RelayException::class);

@@ -6,20 +6,46 @@ namespace Relay\DTO;
 
 final class ChatRequest
 {
-    /** @param list<Message> $messages */
+    /** @var string */
+    public string $model;
+
+    /** @var list<Message> */
+    public array $messages;
+
+    /** @var float|null */
+    public ?float $temperature;
+
+    /** @var int|null */
+    public ?int $maxTokens;
+
+    /** @var array<string, mixed>|null */
+    public ?array $extra;
+
+    /**
+     * @param list<Message> $messages
+     * @param array<string, mixed>|null $extra
+     */
     public function __construct(
-        public string $model,
-        public array $messages,
-        public ?float $temperature = null,
-        public ?int $maxTokens = null,
-        public ?array $extra = null,
-    ) {}
+        string $model,
+        array $messages,
+        ?float $temperature = null,
+        ?int $maxTokens = null,
+        ?array $extra = null
+    ) {
+        $this->model = $model;
+        $this->messages = $messages;
+        $this->temperature = $temperature;
+        $this->maxTokens = $maxTokens;
+        $this->extra = $extra;
+    }
 
     public function toArray(): array
     {
         $payload = [
             'model' => $this->model,
-            'messages' => array_map(static fn (Message $m): array => $m->toArray(), $this->messages),
+            'messages' => array_map(static function (Message $m): array {
+                return $m->toArray();
+            }, $this->messages),
         ];
 
         if ($this->temperature !== null) {

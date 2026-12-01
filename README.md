@@ -17,7 +17,7 @@
 composer require relay-php/relay
 ```
 
-要求 PHP 8.1+。
+要求 PHP 7.4+（推荐 8.1+）。ThinkPHP 6.x / 8.x 开箱即用，见下方集成说明。
 
 ## 快速开始
 
@@ -71,9 +71,32 @@ foreach ($relay->stream(
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM。
 - **重试 + 降级链** — 每个 provider 失败后线性退避重试，仍失败则自动切下一个。
+- **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
+
+## ThinkPHP 集成（6.x / 8.x）
+
+Relay 框架无关，composer 装进 TP 项目即可使用。TP 官方版本线为 5.0 / 5.1 / 6.0 / 8.0（没有 7.0），本库对两条线均已验证：
+
+- **TP 8.x**（PHP 8.0+）：直接使用
+- **TP 6.x**（PHP 7.4+）：直接使用
+
+Relay 的日志走 PSR-3，TP 的日志系统是自己的 `think\Log`。内置适配器把 Relay 的结构化日志（`relay.chat.ok` / `relay.chat.retry`）直接写进 TP 日志：
+
+```php
+use Relay\Integrations\ThinkPHP\ThinkLogAdapter;
+use Relay\Relay;
+use think\facade\Log;
+
+// 控制器或服务层中：
+$relay = (new Relay(2, 300, new ThinkLogAdapter(Log::instance())))
+    ->addProvider($deepseek)
+    ->addProvider($qwen);
+```
+
+适配器不静态引用任何 `think\*` 类（按 `record()` API duck-typing，TP6 与 TP8 签名一致），所以即使你的项目里没有装 think 框架也不会报错。也可以用 `app('log')` 从容器取日志服务。TP 日志级别与 PSR-3 一致（debug/info/warning/error/critical/alert/emergency），无需额外配置。
 
 ## 开发
 

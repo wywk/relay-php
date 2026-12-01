@@ -6,10 +6,17 @@ namespace Relay\DTO;
 
 final class Message
 {
-    public function __construct(
-        public readonly string $role,
-        public readonly string $content,
-    ) {}
+    /** @var string */
+    public string $role;
+
+    /** @var string */
+    public string $content;
+
+    public function __construct(string $role, string $content)
+    {
+        $this->role = $role;
+        $this->content = $content;
+    }
 
     public static function system(string $content): self
     {

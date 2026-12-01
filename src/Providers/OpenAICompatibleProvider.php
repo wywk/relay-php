@@ -20,12 +20,25 @@ use Relay\Exceptions\ProviderException;
  */
 final class OpenAICompatibleProvider implements Provider
 {
-    public function __construct(
-        private readonly string $name,
-        private readonly string $apiKey,
-        private readonly string $baseUri,
-        private readonly ClientInterface $client,
-    ) {}
+    /** @var string */
+    private string $name;
+
+    /** @var string */
+    private string $apiKey;
+
+    /** @var string */
+    private string $baseUri;
+
+    /** @var ClientInterface */
+    private ClientInterface $client;
+
+    public function __construct(string $name, string $apiKey, string $baseUri, ClientInterface $client)
+    {
+        $this->name = $name;
+        $this->apiKey = $apiKey;
+        $this->baseUri = $baseUri;
+        $this->client = $client;
+    }
 
     public function name(): string
     {
@@ -45,7 +58,7 @@ final class OpenAICompatibleProvider implements Provider
         } catch (GuzzleException $e) {
             throw new ProviderException(
                 sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
-                previous: $e,
+                0, $e,
             );
         }
 
@@ -81,7 +94,7 @@ final class OpenAICompatibleProvider implements Provider
         } catch (GuzzleException $e) {
             throw new ProviderException(
                 sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
-                previous: $e,
+                0, $e,
             );
         }
 
@@ -95,10 +108,10 @@ final class OpenAICompatibleProvider implements Provider
         while (! $body->eof()) {
             $line = trim(Utils::readLine($body));
 
-            if ($line === '' || str_starts_with($line, ':')) {
+            if ($line === '' || strpos($line, ':') === 0) {
                 continue;
             }
-            if (! str_starts_with($line, 'data:')) {
+            if (strpos($line, 'data:') !== 0) {
                 continue;
             }
 

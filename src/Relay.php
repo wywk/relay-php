@@ -19,16 +19,16 @@ final class Relay
     /** @var array<string, Provider> */
     private array $providers = [];
 
-    private readonly LoggerInterface $logger;
+    private LoggerInterface $logger;
 
-    private readonly int $maxRetries;
+    private int $maxRetries;
 
-    private readonly int $retryDelayMs;
+    private int $retryDelayMs;
 
     public function __construct(
         int $maxRetries = 2,
         int $retryDelayMs = 300,
-        ?LoggerInterface $logger = null,
+        ?LoggerInterface $logger = null
     ) {
         $this->maxRetries = $maxRetries;
         $this->retryDelayMs = $retryDelayMs;
@@ -71,7 +71,7 @@ final class Relay
                         'model' => $request->model,
                         'attempt' => $attempt + 1,
                         'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
-                        'usage' => $response->usage?->totalTokens,
+                        'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
                     ]);
 
                     return $response;
@@ -90,7 +90,7 @@ final class Relay
             }
         }
 
-        throw new RelayException('All providers failed.', previous: $lastError);
+        throw new RelayException('All providers failed.', 0, $lastError);
     }
 
     /**
@@ -159,6 +159,6 @@ final class Relay
             }
         }
 
-        throw new RelayException('All providers failed before streaming started.', previous: $lastError);
+        throw new RelayException('All providers failed before streaming started.', 0, $lastError);
     }
 }

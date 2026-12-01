@@ -12,7 +12,7 @@ require __DIR__.'/../vendor/autoload.php';
 
 $http = new Client(['timeout' => 60, 'read_timeout' => 120]);
 
-$relay = (new Relay(maxRetries: 2, retryDelayMs: 300))
+$relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
         'deepseek', getenv('DEEPSEEK_API_KEY') ?: '', 'https://api.deepseek.com/v1', $http,
     ))
