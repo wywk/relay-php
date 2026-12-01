@@ -1,0 +1,59 @@
+name: Releases
+
+# Creates a GitHub Release for every tag, extracting the matching section
+# from CHANGELOG.md as the release notes.
+# - push of a tag  → creates the release for that tag
+# - push to main / manual dispatch → back-fills releases for any tag missing one
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  releases:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create releases for tags without one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAGS="${{ github.ref_name }}"
+          else
+            TAGS="$(git tag -l --sort=creatordate)"
+          fi
+
+          for TAG in $TAGS; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "release for $TAG already exists, skipping"
+              continue
+            fi
+
+            # Extract the matching "## [x.y.z]" section from CHANGELOG.md
+            VERSION="${TAG#v}"
+            NOTES=$(awk -v ver="$VERSION" '
+              $0 ~ "^## \\[" ver "\\]" { found = 1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md)
+
+            if [ -z "$NOTES" ]; then
+              NOTES="Release $TAG"
+            fi
+
+            gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+            echo "created release for $TAG"
+          done
