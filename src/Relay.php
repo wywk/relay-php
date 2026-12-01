@@ -10,6 +10,8 @@ use Relay\Contracts\Provider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
+use Relay\Exceptions\ProviderException;
+use Relay\Exceptions\RateLimitException;
 use Relay\Exceptions\RelayException;
 use Relay\Exceptions\SchemaViolationException;
 use Relay\StructuredOutput;
@@ -128,6 +130,26 @@ final class Relay
     }
 
     /**
+     * Compute the delay before the next attempt.
+     *
+     * A 429 response with a Retry-After hint overrides the configured fixed
+     * delay (but never applies on the final attempt). Everything else uses
+     * the normal configured delay.
+     */
+    private function retryDelayFor(\Throwable $e, int $attempt): int
+    {
+        if ($attempt >= $this->maxRetries) {
+            return 0;
+        }
+
+        if ($e instanceof RateLimitException && $e->retryAfterMs !== null) {
+            return $e->retryAfterMs;
+        }
+
+        return $this->retryDelayMs > 0 ? $this->retryDelayMs : 0;
+    }
+
+    /**
      * Try providers in order; on failure retry each with linear backoff, then fall through.
      * When circuit breaking is enabled, tripped providers are skipped entirely.
      *
@@ -192,12 +214,15 @@ final class Relay
                             break;
                         }
                     }
-                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $delayMs = $this->retryDelayFor($e, $attempt);
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
                         'error' => $e->getMessage(),
+                        'error_type' => get_class($e),
+                        'retry_after_ms' => $e instanceof RateLimitException ? $e->retryAfterMs : null,
+                        'request_id' => $e instanceof ProviderException ? $e->requestId : null,
                     ]);
 
                     if ($delayMs > 0) {
@@ -286,12 +311,15 @@ final class Relay
                             break;
                         }
                     }
-                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $delayMs = $this->retryDelayFor($e, $attempt);
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.stream.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
                         'error' => $e->getMessage(),
+                        'error_type' => get_class($e),
+                        'retry_after_ms' => $e instanceof RateLimitException ? $e->retryAfterMs : null,
+                        'request_id' => $e instanceof ProviderException ? $e->requestId : null,
                     ]);
 
                     if ($delayMs > 0) {
@@ -418,12 +446,15 @@ final class Relay
                             break;
                         }
                     }
-                    $delayMs = ($attempt < $this->maxRetries && $this->retryDelayMs > 0) ? $this->retryDelayMs : 0;
+                    $delayMs = $this->retryDelayFor($e, $attempt);
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat_json.retry', [
                         'provider' => $name,
                         'attempt' => $attempt + 1,
                         'error' => $e->getMessage(),
+                        'error_type' => get_class($e),
+                        'retry_after_ms' => $e instanceof RateLimitException ? $e->retryAfterMs : null,
+                        'request_id' => $e instanceof ProviderException ? $e->requestId : null,
                         'schema_violation' => $e instanceof SchemaViolationException,
                     ]);
 

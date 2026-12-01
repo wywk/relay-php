@@ -12,6 +12,7 @@ use Relay\Contracts\Provider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\StreamDelta;
+use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Exceptions\ProviderException;
 
 /**
@@ -56,17 +57,14 @@ final class OpenAICompatibleProvider implements Provider
                 ],
             ]);
         } catch (GuzzleException $e) {
-            throw new ProviderException(
-                sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
-                0, $e,
-            );
+            throw ProviderErrorMapper::fromThrowable($this->name, $e);
         }
 
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
 
         if ($status < 200 || $status >= 300) {
-            throw new ProviderException(sprintf('[%s] HTTP %d: %s', $this->name, $status, $body), $status);
+            throw ProviderErrorMapper::fromResponse($this->name, $response);
         }
 
         $data = json_decode($body, true);
@@ -92,17 +90,14 @@ final class OpenAICompatibleProvider implements Provider
                 'stream' => true,
             ]);
         } catch (GuzzleException $e) {
-            throw new ProviderException(
-                sprintf('[%s] HTTP request failed: %s', $this->name, $e->getMessage()),
-                0, $e,
-            );
+            throw ProviderErrorMapper::fromThrowable($this->name, $e);
         }
 
         $status = $response->getStatusCode();
         $body = $response->getBody();
 
         if ($status < 200 || $status >= 300) {
-            throw new ProviderException(sprintf('[%s] HTTP %d: %s', $this->name, $status, $body), $status);
+            throw ProviderErrorMapper::fromResponse($this->name, $response);
         }
 
         while (! $body->eof()) {

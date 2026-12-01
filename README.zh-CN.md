@@ -4,7 +4,10 @@
 
 [![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
 [![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
+[![Total Downloads](https://img.shields.io/packagist/dt/relay-php/relay)](https://packagist.org/packages/relay-php/relay/stats)
 [![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
+[![GitHub Stars](https://img.shields.io/github/stars/wywk/relay-php?style=social)](https://github.com/wywk/relay-php/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/wywk/relay-php)](https://github.com/wywk/relay-php/issues)
 [![License](https://img.shields.io/packagist/l/relay-php/relay)](./LICENSE)
 
 [English](./README.md) | **简体中文**
@@ -93,6 +96,8 @@ foreach ($relay->stream(
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持。
+- **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
+- **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -197,6 +202,53 @@ if ($response->toolCalls !== []) {                // finishReason === "tool_call
 ```
 
 Relay 不执行工具——执行和结果回传都在你的代码里。流式场景下 `StreamDelta::$toolCallDeltas` 携带原始片段，用 `ToolCall::accumulate($fragments)` 拼装成完整的 `ToolCall`。完整闭环见 `examples/tools.php`。
+
+## 异常处理
+
+Provider 的失败按类型抛出细分异常——可以用 `ProviderException` 一把梭捕获全部，也可以捕获具体子类：
+
+| 异常 | 触发场景 |
+| --- | --- |
+| `AuthenticationException` | HTTP 401 / 403——凭证无效 |
+| `RateLimitException` | HTTP 429——携带 `retryAfterMs` 与 `requestId` |
+| `InvalidRequestException` | 其他 4xx——请求格式错误 / 不被支持 |
+| `TimeoutException` | 传输层超时，HTTP 408 / 504 |
+| `ServerException` | 其他 5xx——Provider 侧故障 |
+
+```php
+use Relay\Exceptions\ProviderException;
+use Relay\Exceptions\RateLimitException;
+
+try {
+    $response = $relay->chat($chain, $request);
+} catch (RateLimitException $e) {
+    error_log('被限流，' . $e->retryAfterMs . 'ms 后重试，request ' . $e->requestId);
+} catch (ProviderException $e) {
+    // 任意 provider 失败；可取 $e->statusCode 与 $e->requestId
+    error_log(get_class($e) . ': ' . $e->getMessage());
+}
+```
+
+所有子类都继承 `ProviderException`，已有的 `catch (ProviderException $e)` 代码无需改动。重试 / 降级行为不变：失败后先重试再切下一个 provider。遇到带 `Retry-After` 头的 429 时，下一次重试前的等待时间改用服务端指定值（支持秒数与 HTTP 日期），而非配置的固定延迟——在 `onRetry` 钩子里体现为 `$delayMs`。详见 [docs/error-handling.md](./docs/error-handling.md)。
+
+## 上下文窗口裁剪
+
+`MessageWindow` 裁剪消息列表以适配模型上下文窗口。所有 `system` 消息永远保留；带工具调用的 assistant 消息会与其工具结果合并成一组，绝不被拆散：
+
+```php
+use Relay\Context\MessageWindow;
+
+// 保留 system 消息 + 最近 8 组
+$trimmed = MessageWindow::keepLast($request->messages, 8);
+
+// 或按预算裁剪：字符数，或近似 token（中日韩 ≈ 1 token/字，ASCII ≈ 1/4）
+$trimmed = MessageWindow::fitChars($request->messages, 12000);
+$trimmed = MessageWindow::fitTokens($request->messages, 4000);
+
+$request = $request->withMessages($trimmed);
+```
+
+裁剪是纯函数式、不可变的辅助方法——Relay 绝不擅自丢弃你的历史，裁剪策略由你决定。详见 [docs/context-window.md](./docs/context-window.md)。
 
 ## Laravel / Symfony 桥接
 

@@ -4,7 +4,10 @@
 
 [![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
 [![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
+[![Total Downloads](https://img.shields.io/packagist/dt/relay-php/relay)](https://packagist.org/packages/relay-php/relay/stats)
 [![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)
+[![GitHub Stars](https://img.shields.io/github/stars/wywk/relay-php?style=social)](https://github.com/wywk/relay-php/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/wywk/relay-php)](https://github.com/wywk/relay-php/issues)
 [![License](https://img.shields.io/packagist/l/relay-php/relay)](./LICENSE)
 
 **English** | [简体中文](./README.zh-CN.md)
@@ -93,6 +96,8 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started.
 - **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover.
 - **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported.
+- **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay.
+- **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -197,6 +202,53 @@ if ($response->toolCalls !== []) {                // finishReason === "tool_call
 ```
 
 Relay never executes tools — execution and result feedback stay in your code. Streaming carries raw fragments on `StreamDelta::$toolCallDeltas`; assemble them with `ToolCall::accumulate($fragments)`. See `examples/tools.php` for the full loop.
+
+## Error handling
+
+Provider failures are reported as a typed exception hierarchy — catch the whole family with `ProviderException`, or a specific subtype:
+
+| Exception | When |
+| --- | --- |
+| `AuthenticationException` | HTTP 401 / 403 — invalid credentials |
+| `RateLimitException` | HTTP 429 — carries `retryAfterMs` and `requestId` |
+| `InvalidRequestException` | other 4xx — malformed / unsupported request |
+| `TimeoutException` | transport timeout, HTTP 408 / 504 |
+| `ServerException` | other 5xx — provider-side failure |
+
+```php
+use Relay\Exceptions\ProviderException;
+use Relay\Exceptions\RateLimitException;
+
+try {
+    $response = $relay->chat($chain, $request);
+} catch (RateLimitException $e) {
+    error_log('rate limited, retry after '.$e->retryAfterMs.'ms, request '.$e->requestId);
+} catch (ProviderException $e) {
+    // any provider failure; $e->statusCode and $e->requestId available
+    error_log(get_class($e).': '.$e->getMessage());
+}
+```
+
+All subtypes extend `ProviderException`, so existing `catch (ProviderException $e)` blocks keep working. Retry/fallback behaviour is unchanged: every failure retries then falls through. On a 429 with a `Retry-After` header, the wait before the next attempt uses the server's value (delta-seconds or HTTP-date) instead of the configured fixed delay — visible on the `onRetry` hook as `$delayMs`. See [docs/error-handling.md](./docs/error-handling.md)（中文）.
+
+## Context window trimming
+
+`MessageWindow` trims a message list to fit a model's context window. Every `system` message is always kept; an assistant message with tool calls is grouped with its tool results so a pair is never split:
+
+```php
+use Relay\Context\MessageWindow;
+
+// Keep system messages + the 8 most recent units
+$trimmed = MessageWindow::keepLast($request->messages, 8);
+
+// Or fit a budget: characters, or approximate tokens (CJK ≈ 1 token/char, ASCII ≈ 1/4)
+$trimmed = MessageWindow::fitChars($request->messages, 12000);
+$trimmed = MessageWindow::fitTokens($request->messages, 4000);
+
+$request = $request->withMessages($trimmed);
+```
+
+Trimming is a pure, immutable helper — Relay never silently drops history for you; you decide the policy. See [docs/context-window.md](./docs/context-window.md)（中文）.
 
 ## Laravel / Symfony bridges
 

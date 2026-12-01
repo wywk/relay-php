@@ -56,6 +56,26 @@ final class ChatRequest
         $this->toolChoice = $toolChoice;
     }
 
+    /**
+     * Return a copy of this request with a different message list.
+     * Useful together with MessageWindow trimming, keeping the request immutable.
+     *
+     * @param list<Message> $messages
+     */
+    public function withMessages(array $messages): self
+    {
+        return new self(
+            $this->model,
+            $messages,
+            $this->temperature,
+            $this->maxTokens,
+            $this->extra,
+            $this->jsonSchema,
+            $this->tools,
+            $this->toolChoice
+        );
+    }
+
     public function toArray(): array
     {
         $payload = [

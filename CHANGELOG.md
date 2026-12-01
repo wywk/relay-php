@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- Typed provider exception hierarchy: `AuthenticationException` (401/403),
+  `RateLimitException` (429), `InvalidRequestException` (other 4xx),
+  `TimeoutException` (transport timeout / 408 / 504) and `ServerException`
+  (other 5xx), all extending `ProviderException` for backward-compatible catches.
+- `ProviderException` now carries `statusCode`, `requestId` and `responseBody`;
+  a shared `ProviderErrorMapper` classifies both thrown Guzzle exceptions and
+  direct non-2xx responses, extracting request ids from headers/body.
+- 429 retries now honor the server's `Retry-After` header (delta-seconds or
+  HTTP-date), replacing the configured fixed delay for the upcoming retry;
+  surfaced as `$delayMs` on `onRetry` and new `error_type` / `retry_after_ms` /
+  `request_id` structured-log fields.
+- `Relay\Context\MessageWindow`: trims chat history by count (`keepLast`),
+  characters (`fitChars`) or approximate tokens (`fitTokens`), always keeping
+  system messages and never splitting tool call/result pairs.
+- `ChatRequest::withMessages()` for immutable message-list replacement.
+- `docs/error-handling.md` and `docs/context-window.md` guides.
+
 ## [1.2.0] - 2026-12-01
 
 ### Changed
