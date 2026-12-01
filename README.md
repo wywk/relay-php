@@ -158,6 +158,8 @@ Schema-violation retries emit a `relay.chat_json.retry` log event with `schema_v
 
 ## Function calling / tools
 
+> Full guide with runnable examples, multi-round loops, streaming and cross-protocol fallback: [docs/function-calling.md](./docs/function-calling.md)（中文）
+
 Define tools with a JSON Schema, pass them on the request, and the model returns `ToolCall` intents — the same DTO shape for OpenAI-compatible vendors and Anthropic:
 
 ```php

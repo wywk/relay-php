@@ -158,6 +158,8 @@ $request = new ChatRequest('deepseek-chat', [Message::user('...')], null, null, 
 
 ## Function calling / tools
 
+> 完整指南（可运行示例、多轮循环、流式、跨协议降级）：[docs/function-calling.md](./docs/function-calling.md)
+
 用 JSON Schema 定义工具，随请求传入，模型返回 `ToolCall` 调用意图——OpenAI 兼容厂商和 Anthropic 都是同一套 DTO：
 
 ```php
