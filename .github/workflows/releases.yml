@@ -34,6 +34,17 @@ jobs:
             TAGS="$(git tag -l --sort=creatordate)"
           fi
 
+          # A stale double-create left two releases for v1.2.0. gh release
+          # view/edit are ambiguous when a tag has more than one release, so
+          # de-duplicate first: keep the newest id per tag, delete the rest.
+          gh api "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq 'group_by(.tag_name)[] | select(length > 1) | sort_by(.id) | .[0:-1] | .[] | .id' \
+            2>/dev/null | while read -r DUP_ID; do
+              [ -n "$DUP_ID" ] || continue
+              echo "deleting duplicate release id $DUP_ID"
+              gh api -X DELETE "repos/${{ github.repository }}/releases/$DUP_ID"
+            done
+
           FAILED=0
           for TAG in $TAGS; do
             # Extract the matching "## [x.y.z]" section from CHANGELOG.md
