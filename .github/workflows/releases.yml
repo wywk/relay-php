@@ -54,6 +54,24 @@ jobs:
               NOTES="Release $TAG"
             fi
 
+            # Prefix the body with the version header so every release
+            # carries its own version number in the notes.
+            NOTES="## $TAG"$'\n\n'"$NOTES"
+
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              CURRENT_BODY=$(gh release view "$TAG" --json body --jq .body 2>/dev/null || true)
+              case "$CURRENT_BODY" in
+                "## $TAG"*)
+                  echo "release for $TAG already has version header, skipping"
+                  ;;
+                *)
+                  gh release edit "$TAG" --notes "$NOTES"
+                  echo "updated release notes for $TAG"
+                  ;;
+              esac
+              continue
+            fi
+
             gh release create "$TAG" --title "$TAG" --notes "$NOTES"
             echo "created release for $TAG"
           done
