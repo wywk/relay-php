@@ -28,14 +28,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
-
           if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
             TAGS="${{ github.ref_name }}"
           else
             TAGS="$(git tag -l --sort=creatordate)"
           fi
 
+          FAILED=0
           for TAG in $TAGS; do
             # Extract the matching "## [x.y.z]" section from CHANGELOG.md
             VERSION="${TAG#v}"
@@ -55,18 +54,25 @@ jobs:
 
             if gh release view "$TAG" >/dev/null 2>&1; then
               CURRENT_BODY=$(gh release view "$TAG" --json body --jq .body 2>/dev/null || true)
-              case "$CURRENT_BODY" in
-                "## $TAG"*)
-                  echo "release for $TAG already has version header, skipping"
-                  ;;
-                *)
-                  gh release edit "$TAG" --notes "$NOTES"
-                  echo "updated release notes for $TAG"
-                  ;;
-              esac
+              FIRST_LINE=$(printf '%s' "$CURRENT_BODY" | sed -n '1{s/^[[:space:]]*//;p;}')
+              if [ "$FIRST_LINE" = "## $TAG" ]; then
+                echo "skip $TAG (already has version header)"
+              elif gh release edit "$TAG" --notes "$NOTES"; then
+                echo "updated $TAG"
+              else
+                echo "FAILED to update $TAG"
+                FAILED=$((FAILED + 1))
+              fi
               continue
             fi
 
-            gh release create "$TAG" --title "$TAG" --notes "$NOTES"
-            echo "created release for $TAG"
+            if gh release create "$TAG" --title "$TAG" --notes "$NOTES"; then
+              echo "created $TAG"
+            else
+              echo "FAILED to create $TAG"
+              FAILED=$((FAILED + 1))
+            fi
           done
+
+          echo "done: $FAILED failed"
+          [ "$FAILED" -eq 0 ]
