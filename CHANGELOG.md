@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.1] - 2026-12-02
+
+### Added
+
+- Hyperf support for the retrieval cache: `HyperfCacheStore` (PSR-16-shaped
+  subclass of `SimpleCacheStore`) with `fromContainer()` auto-resolution from
+  the Hyperf DI container (`Hyperf\Cache\Cache` first, any PSR-16 binding as
+  fallback); docs cover the three Hyperf backend choices (in-process
+  `ArrayCache` for resident workers, `RedisCacheStore` via `RedisFactory`,
+  or the configured hyperf/cache driver). `composer.json` suggests
+  `hyperf/cache`. `SimpleCacheStore` is no longer final.
+
 ## [1.7.0] - 2026-12-02
 
 ### Added

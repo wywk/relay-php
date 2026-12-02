@@ -155,7 +155,28 @@ $store = new ThinkCacheStore(Cache::store('redis'));   // 或 memcached / file
 $cached = RelayFactory::cachedRetriever(['inner' => ..., 'store' => $store, 'ttl' => 300]);
 ```
 
-### 5.4 Symfony：SimpleCacheStore（PSR-16 通用适配）
+### 5.4 Hyperf（Swoole 常驻）：HyperfCacheStore
+
+hyperf/cache 的驱动原生实现 PSR-16，专门适配器只是显式命名 + 自动从容器解析：
+
+```php
+use Hyperf\Utils\ApplicationContext;
+use Relay\Retrieval\HyperfCacheStore;
+
+$store = HyperfCacheStore::fromContainer(ApplicationContext::getContainer());
+// 等价于 new SimpleCacheStore($container->get(\Hyperf\Cache\Cache::class))
+// 自动跟随 config/cache.php 配置的驱动（redis / memory / file ...）
+```
+
+Hyperf 场景的三种选型：
+
+| 场景 | 后端 |
+|---|---|
+| 单进程常驻（大部分情况） | 内置 `ArrayCache`——Swoole worker 内存跨请求存活，连 Redis 都省了 |
+| 多机共享 | `RedisCacheStore` 包 `Hyperf\Redis\RedisFactory` 拿到的 `\Redis` |
+| 跟随 hyperf/cache 配置 | `HyperfCacheStore::fromContainer()` |
+
+### 5.5 Symfony：SimpleCacheStore（PSR-16 通用适配）
 
 Symfony 原生带 PSR-16 桥接，任意缓存池即成后端：
 

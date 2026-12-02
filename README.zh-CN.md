@@ -385,6 +385,7 @@ Retriever 拿到的永远是原始 query；`filters` / `top_k` 等参数参与�
 存储后端：内置 `ArrayCache` 是进程内存（适合 CLI / 常驻进程）；跨请求用内置的
 `RedisCacheStore`（ext-redis / Predis 直连），或框架适配器——Laravel 桥接自动装配
 （配置里写 `'store' => 'redis'`，`app('relay.retrieval_cache')` 直接用）、
+`HyperfCacheStore::fromContainer()`（Hyperf 2.2/3.x，Swoole 常驻）、
 `ThinkCacheStore`（TP 6/8）、`SimpleCacheStore`（任意 PSR-16 后端，Symfony 用）。
 零第三方依赖。详见 [docs/retrieval-cache.md](./docs/retrieval-cache.md)。
 

@@ -21,8 +21,11 @@ use Relay\Exceptions\RelayException;
  *
  * Also works with Laravel's Psr16Adapter, any psr/simple-cache v1/v2/v3
  * implementation, or your own object with get / set / delete / clear.
+ *
+ * Not final: HyperfCacheStore extends it (hyperf/cache drivers are
+ * natively PSR-16 shaped).
  */
-final class SimpleCacheStore implements CacheStore
+class SimpleCacheStore implements CacheStore
 {
     /** @var object PSR-16 shaped cache (get / set / delete / clear) */
     private $cache;

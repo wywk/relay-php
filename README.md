@@ -382,7 +382,7 @@ $stats = $cached->getStats();            // hits / misses / writes / hit_rate
 
 Normalization (width / case / whitespace folding / optional synonyms and punctuation stripping) applies only to the cache key — your Retriever always receives the raw query. Options such as `filters` / `top_k` are hashed into the key, so different search parameters never share an entry. Empty results are not cached by default (negative-cache protection).
 
-Storage: the built-in `ArrayCache` is per-process; for cross-request caching use the built-in `RedisCacheStore` (ext-redis or Predis), or the framework adapters — `LaravelCacheStore` (auto-wired by the Laravel bridge: set `'store' => 'redis'` in config and resolve `app('relay.retrieval_cache')`), `ThinkCacheStore` (TP 6/8), and `SimpleCacheStore` (any PSR-16-shaped backend, e.g. Symfony's `Psr16Cache`). No third-party package required. See [docs/retrieval-cache.md](./docs/retrieval-cache.md)（中文）.
+Storage: the built-in `ArrayCache` is per-process; for cross-request caching use the built-in `RedisCacheStore` (ext-redis or Predis), or the framework adapters — `LaravelCacheStore` (auto-wired by the Laravel bridge: set `'store' => 'redis'` in config and resolve `app('relay.retrieval_cache')`), `HyperfCacheStore::fromContainer()` (Hyperf 2.2/3.x, Swoole resident), `ThinkCacheStore` (TP 6/8), and `SimpleCacheStore` (any PSR-16-shaped backend, e.g. Symfony's `Psr16Cache`). No third-party package required. See [docs/retrieval-cache.md](./docs/retrieval-cache.md)（中文）.
 
 ## Laravel / Symfony bridges
 

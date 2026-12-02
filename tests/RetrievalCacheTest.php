@@ -9,6 +9,7 @@ use Relay\Exceptions\RelayException;
 use Relay\Retrieval\ArrayCache;
 use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\HyperfCacheStore;
 use Relay\Retrieval\LaravelCacheStore;
 use Relay\Retrieval\QueryNormalizer;
 use Relay\Retrieval\RedisCacheStore;
@@ -427,6 +428,89 @@ final class RetrievalCacheTest extends TestCase
     {
         $this->expectException(RelayException::class);
         new LaravelCacheStore(new \stdClass());
+    }
+
+    public function testHyperfCacheStoreFromContainer(): void
+    {
+        $hyperfCache = new class {
+            /** @var array<string, mixed> */
+            public array $data = [];
+
+            public function get(string $key, $default = null)
+            {
+                return $this->data[$key] ?? $default;
+            }
+
+            public function set(string $key, $value, $ttl = null): void
+            {
+                $this->data[$key] = $value;
+            }
+
+            public function delete(string $key): void
+            {
+                unset($this->data[$key]);
+            }
+
+            public function clear(): void
+            {
+                $this->data = [];
+            }
+        };
+
+        $container = new class($hyperfCache) {
+            private object $cache;
+
+            public function __construct(object $cache)
+            {
+                $this->cache = $cache;
+            }
+
+            public function has(string $id): bool
+            {
+                return $id === 'Hyperf\Cache\Cache';
+            }
+
+            public function get(string $id): object
+            {
+                if ($id !== 'Hyperf\Cache\Cache') {
+                    throw new \RuntimeException('not found: ' . $id);
+                }
+
+                return $this->cache;
+            }
+        };
+
+        $store = HyperfCacheStore::fromContainer($container);
+        self::assertInstanceOf(SimpleCacheStore::class, $store);
+
+        $store->set('faq:k', ['title' => '退款政策'], 300);
+        self::assertSame(['title' => '退款政策'], $store->get('faq:k'));
+        $store->delete('faq:k');
+        self::assertNull($store->get('faq:k'));
+    }
+
+    public function testHyperfCacheStoreWithoutCacheService(): void
+    {
+        $container = new class {
+            public function has(string $id): bool
+            {
+                return false;
+            }
+
+            public function get(string $id): object
+            {
+                throw new \RuntimeException('not found: ' . $id);
+            }
+        };
+
+        $this->expectException(RelayException::class);
+        HyperfCacheStore::fromContainer($container);
+    }
+
+    public function testHyperfCacheStoreRejectsNonContainers(): void
+    {
+        $this->expectException(RelayException::class);
+        HyperfCacheStore::fromContainer(new \stdClass());
     }
 
     public function testRedisCacheStoreRoundTripWithFakeClient(): void
