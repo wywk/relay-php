@@ -418,9 +418,24 @@ The adapter never statically references `think\*` classes (it duck-types the `re
 ```bash
 composer install
 composer test
-php examples/basic.php      # requires the corresponding env vars
-php examples/streaming.php  # same
 ```
+
+Runnable examples live in [`examples/`](./examples) — most need an API key in
+the environment; `context-trimming.php` is fully offline:
+
+| Example | Shows |
+| --- | --- |
+| `basic.php` | Minimal chat with retry + fallback chain |
+| `streaming.php` | SSE streaming deltas |
+| `tools.php` | Function calling loop |
+| `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
+| `circuit-breaker.php` | Automatic provider skip after repeated failures |
+| `structured-output.php` | JSON Schema constrained output via `chatJson()` |
+| `context-trimming.php` | Offline: trimming history by count / chars / tokens |
+| `middleware.php` | Redaction + closure middlewares |
+| `batch.php` | Concurrent requests with per-item error isolation |
+| `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
+| `anthropic.php` | Anthropic provider with cross-protocol fallback |
 
 ## API stability (v1.0)
 

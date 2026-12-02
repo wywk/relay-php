@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] - 2026-12-02
+
+### Added
+
+- Eight runnable examples in `examples/`: retry strategies + typed exceptions +
+  hooks, circuit breaker, structured output, context trimming (offline),
+  middleware, concurrent batch, prompt helpers, and the Anthropic provider.
+  README now carries an examples index table.
+
 ## [1.6.0] - 2026-12-02
 
 ### Added

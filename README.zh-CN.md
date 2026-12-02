@@ -418,9 +418,23 @@ $relay = (new Relay(2, 300, new ThinkLogAdapter(Log::instance())))
 ```bash
 composer install
 composer test
-php examples/basic.php      # 需要配置对应环境变量
-php examples/streaming.php  # 同上
 ```
+
+可运行示例在 [`examples/`](./examples) 目录——大多数需要环境变量里配置 API key；`context-trimming.php` 完全离线可直接运行：
+
+| 示例 | 演示内容 |
+| --- | --- |
+| `basic.php` | 最小化 chat + 重试/降级链 |
+| `streaming.php` | SSE 流式增量 |
+| `tools.php` | Function calling 完整闭环 |
+| `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
+| `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
+| `structured-output.php` | `chatJson()` 的 JSON Schema 约束输出 |
+| `context-trimming.php` | 离线：按条数 / 字符 / token 裁剪历史 |
+| `middleware.php` | 脱敏 + 闭包中间件 |
+| `batch.php` | 并发请求与单路错误隔离 |
+| `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
+| `anthropic.php` | Anthropic provider 与跨协议降级 |
 
 ## API 稳定性（v1.0）
 
