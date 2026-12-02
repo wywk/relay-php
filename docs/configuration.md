@@ -58,6 +58,7 @@ $response = $relay->chat($chain, $request);
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
 | `on_fallback` | `callable` | `null` | `fn(string $from, ?string $to, ?Throwable $e)`；`$to === null` 表示链耗尽 |
 | `logger` | `LoggerInterface` | `null`（静默） | PSR-3；事件名 `relay.chat.ok` / `relay.chat.retry` / `relay.circuit.*` / `relay.hook.error` |
+| `retrieval_cache` | `array` | — | RAG 检索缓存配置，**不传入 `fromArray()`**，用 `RelayFactory::cachedRetriever()` 单独构建，见下节 |
 
 ## provider 配置键
 
@@ -98,3 +99,34 @@ $response = $relay->chat($chain, $request);
 ## 与 `new Relay()` 构造参数的对应
 
 `new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、hooks 只能通过 `addProvider` / `addMiddleware` / `onRetry` / `onFallback` 运行时注册。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
+
+## `retrieval_cache`（RAG 检索缓存）
+
+检索缓存独立于 Relay 实例，用 `RelayFactory::cachedRetriever()` 构建（完整说明见 [docs/retrieval-cache.md](./retrieval-cache.md)）：
+
+```php
+use Relay\RelayFactory;
+
+$cached = RelayFactory::cachedRetriever([
+    'inner' => function (string $query, array $options): array {
+        return $kb->search($query, $options);   // 你的检索实现（必填）
+    },
+    'store' => null,          // CacheStore 实例（RedisCacheStore / LaravelCacheStore /
+                              // ThinkCacheStore / SimpleCacheStore）；Laravel 桥接下为
+                              // Laravel 缓存 store 名（如 'redis'）；null = 内存 ArrayCache
+    'index' => 'faq',         // 命名空间，参与缓存键
+    'ttl' => 300,             // 缓存秒数；0 = 不过期
+    'cache_empty' => false,   // 是否缓存空结果（默认不缓存，防负面缓存）
+    'normalizer' => [         // QueryNormalizer 选项，全部可省略
+        'strip_punctuation' => false,
+        'synonyms' => ['怎么做' => '如何'],
+        'steps' => [],        // 自定义 callable(string): string 步骤
+    ],
+    'on_cache_hit' => null,   // fn(string $index, string $key, string $query, array $results)
+    'on_cache_miss' => null,  // fn(string $index, string $key, string $query)
+]);
+
+$results = $cached->retrieve('怎么退货？', ['top_k' => 5]);
+$cached->invalidate('faq');   // 知识库更新后主动失效
+$cached->getStats();          // hits / misses / writes / hit_rate
+```

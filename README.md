@@ -104,6 +104,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
+- **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -119,7 +120,8 @@ All guides are in Chinese; code samples are language-neutral.
 - [Retry strategy](./docs/retry-strategy.md) — linear / exponential+jitter / custom
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
-- [Runnable examples](./examples/) — 11 scripts covering every major feature
+- [Retrieval cache](./docs/retrieval-cache.md) — query normalization + result caching for RAG
+- [Runnable examples](./examples/) — 12 scripts covering every major feature
 
 ## Circuit breaker
 
@@ -354,6 +356,34 @@ $request = Conversation::create('你是一名翻译助手')
 
 `Prompt::template()` throws on missing variables instead of silently sending a half-filled prompt. The `Conversation` builder also accepts pre-built messages via `fromMessages()` / `append()` — handy for tool call loops. See [docs/prompt-helpers.md](./docs/prompt-helpers.md)（中文）.
 
+## Retrieval cache (RAG)
+
+RAG retrieval is often slower and costlier than the LLM call itself, and users ask the same question in many spellings. `CachedRetriever` normalizes queries and caches retrieval results, so near-duplicate questions hit the search backend once:
+
+```php
+use Relay\Retrieval\ArrayCache;
+use Relay\Retrieval\CachedRetriever;
+use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\QueryNormalizer;
+
+$cached = new CachedRetriever(
+    new ClosureRetriever(fn (string $query, array $options): array => $kb->search($query, $options)),
+    new QueryNormalizer(['synonyms' => ['怎么退货' => '退货']]),
+    new ArrayCache(),                       // or any CacheStore (Redis, ...)
+    ['index' => 'faq', 'ttl' => 300]
+);
+
+$results = $cached->retrieve('怎么退货？', ['top_k' => 5]);   // upstream
+$results = $cached->retrieve('如何退货',  ['top_k' => 5]);   // cache hit
+
+$cached->invalidate('faq');              // drop entries after a KB update
+$stats = $cached->getStats();            // hits / misses / writes / hit_rate
+```
+
+Normalization (width / case / whitespace folding / optional synonyms and punctuation stripping) applies only to the cache key — your Retriever always receives the raw query. Options such as `filters` / `top_k` are hashed into the key, so different search parameters never share an entry. Empty results are not cached by default (negative-cache protection).
+
+Storage: the built-in `ArrayCache` is per-process; for cross-request caching use the built-in `RedisCacheStore` (ext-redis or Predis), or the framework adapters — `LaravelCacheStore` (auto-wired by the Laravel bridge: set `'store' => 'redis'` in config and resolve `app('relay.retrieval_cache')`), `ThinkCacheStore` (TP 6/8), and `SimpleCacheStore` (any PSR-16-shaped backend, e.g. Symfony's `Psr16Cache`). No third-party package required. See [docs/retrieval-cache.md](./docs/retrieval-cache.md)（中文）.
+
 ## Laravel / Symfony bridges
 
 The core is the framework-agnostic `RelayFactory` — it builds a Relay from a plain array config (validates providers, wires retries / breaker / hooks). Both framework bridges are thin shells over it, with identical config keys (see the `config/relay.php` template).
@@ -451,6 +481,7 @@ the environment; `context-trimming.php` is fully offline:
 | `middleware.php` | Redaction + closure middlewares |
 | `batch.php` | Concurrent requests with per-item error isolation |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
+| `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
 
 ## API stability (v1.0)

@@ -68,4 +68,26 @@ return [
     //     ['type' => 'redaction', 'rules' => ['/\d{4}-\d{4}/' => '[MASKED]']],
     // ],
     // 'middleware' => [],
+
+    // Retrieval cache (RAG): normalize queries and cache retrieval results
+    // so repeated / near-duplicate questions never hit the search backend.
+    // Built with RelayFactory::cachedRetriever(); see docs/retrieval-cache.md.
+    // On Laravel, "store" is a Laravel cache store name (e.g. 'redis', or
+    // null for the app default) — the bridge wraps it in LaravelCacheStore
+    // automatically and app('relay.retrieval_cache') is ready to use.
+    // 'retrieval_cache' => [
+    //     'inner' => function (string $query, array $options): array {
+    //         return $knowledgeBase->search($query, $options);
+    //     },
+    //     'store' => null,           // CacheStore instance; Laravel: cache store name; null = in-memory ArrayCache
+    //     'index' => 'default',      // namespace, part of the cache key
+    //     'ttl' => 300,
+    //     'cache_empty' => false,    // cache empty result sets
+    //     'normalizer' => [
+    //         'strip_punctuation' => false,
+    //         'synonyms' => ['怎么做' => '如何'],
+    //     ],
+    //     // 'on_cache_hit'  => function (string $index, string $key, string $query, array $results) {},
+    //     // 'on_cache_miss' => function (string $index, string $key, string $query) {},
+    // ],
 ];

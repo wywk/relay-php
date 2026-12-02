@@ -7,8 +7,10 @@ namespace Relay;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
+use Relay\Contracts\CacheStore as CacheStoreContract;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider as ProviderContract;
+use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\Contracts\RetryStrategy;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
@@ -16,6 +18,10 @@ use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
+use Relay\Retrieval\ArrayCache;
+use Relay\Retrieval\CachedRetriever;
+use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\QueryNormalizer;
 use Relay\Retry\ExponentialRetryStrategy;
 use Relay\Retry\LinearRetryStrategy;
 
@@ -184,6 +190,54 @@ final class RelayFactory
     public static function userMessage(string $content): Message
     {
         return Message::user($content);
+    }
+
+    /**
+     * Build a CachedRetriever (retrieval cache with query normalization)
+     * from a plain array config. Config shape:
+     * [
+     *     'inner'        => Retriever | callable(string $query, array $options): array,  (required)
+     *     'store'        => ?CacheStore,        // defaults to in-memory ArrayCache
+     *     'index'        => 'default',          // namespace, part of the cache key
+     *     'ttl'          => 300,                // seconds, 0 = no expiry
+     *     'cache_empty'  => false,              // cache empty result sets
+     *     'normalizer'   => [                   // QueryNormalizer options
+     *         'strip_punctuation' => false,
+     *         'synonyms' => ['怎么做' => '如何'],
+     *         'steps' => [callable(string): string, ...],
+     *     ],
+     *     'on_cache_hit'  => ?callable(string $index, string $key, string $query, array $results),
+     *     'on_cache_miss' => ?callable(string $index, string $key, string $query),
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function cachedRetriever(array $config): CachedRetriever
+    {
+        if (isset($config['inner']) && $config['inner'] instanceof RetrieverContract) {
+            $inner = $config['inner'];
+        } elseif (isset($config['inner']) && is_callable($config['inner'])) {
+            $inner = new ClosureRetriever($config['inner']);
+        } else {
+            throw new RelayException(
+                'Relay config error: cached_retriever requires "inner" (a Retriever or a callable).'
+            );
+        }
+
+        $store = isset($config['store']) && $config['store'] instanceof CacheStoreContract
+            ? $config['store']
+            : new ArrayCache();
+
+        return new CachedRetriever(
+            $inner,
+            new QueryNormalizer(
+                isset($config['normalizer']) && is_array($config['normalizer'])
+                    ? $config['normalizer']
+                    : []
+            ),
+            $store,
+            $config
+        );
     }
 
     /**

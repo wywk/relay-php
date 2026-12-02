@@ -5,6 +5,35 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] - 2026-12-02
+
+### Added
+
+- Retrieval cache for RAG pipelines: `Relay\Contracts\Retriever` +
+  `Relay\Contracts\CacheStore` contracts, `CachedRetriever` decorator,
+  `ClosureRetriever` adapter, in-memory `ArrayCache`, and
+  `RelayFactory::cachedRetriever()` config-driven builder. Near-duplicate
+  queries never hit the search backend twice; zero new dependencies.
+- `QueryNormalizer`: trim + whitespace folding, full-width → half-width
+  conversion (hand-rolled mapping, no ext-intl), lowercase, opt-in Unicode
+  punctuation stripping, synonym replacement (keys normalized for you), and
+  custom step callables — applied to the cache key only, the wrapped
+  Retriever always receives the raw query.
+- Cache semantics: options (`filters` / `top_k`) hashed into the key, empty
+  results not cached by default, `invalidate(?string $index)` for explicit
+  eviction, `getStats()` (hits / misses / writes / hit_rate) and
+  `on_cache_hit` / `on_cache_miss` hooks.
+- Storage backends and framework adaptation: built-in `RedisCacheStore`
+  (ext-redis `\Redis` and Predis, JSON values, SCAN-based scoped `clear()`),
+  `LaravelCacheStore` (wraps any Laravel cache store), `ThinkCacheStore`
+  (TP 6/8 drivers), and `SimpleCacheStore` (PSR-16-shaped backends without
+  requiring the package). The Laravel bridge auto-wires the cached retriever:
+  set `relay.retrieval_cache.store` to a Laravel cache store name and resolve
+  `app('relay.retrieval_cache')`.
+- `docs/retrieval-cache.md` and `examples/retrieval-cache.php` (fully
+  offline runnable); READMEs document the feature and the new `CacheStore`
+  contract; `config/relay.php` gains a commented `retrieval_cache` template.
+
 ## [1.6.2] - 2026-12-02
 
 ### Added

@@ -104,6 +104,7 @@ foreach ($relay->stream(
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
+- **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -117,7 +118,8 @@ foreach ($relay->stream(
 - [重试策略](./docs/retry-strategy.md) — linear / exponential+jitter / 自定义
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
-- [可运行示例](./examples/) — 11 个覆盖全部主要功能的示例脚本
+- [检索缓存](./docs/retrieval-cache.md) — RAG 场景的查询归一化与结果缓存
+- [可运行示例](./examples/) — 12 个覆盖全部主要功能的示例脚本
 
 ## 熔断器
 
@@ -352,6 +354,40 @@ $request = Conversation::create('你是一名翻译助手')
 
 `Prompt::template()` 遇到缺失变量会抛异常，而不是静默发送半填的 prompt。`Conversation` builder 也能通过 `fromMessages()` / `append()` 接收预构建消息——工具调用循环的典型组合。详见 [docs/prompt-helpers.md](./docs/prompt-helpers.md)。
 
+## 检索缓存（RAG）
+
+RAG 检索往往比 LLM 调用本身更贵更慢，而用户的问法高度重复。`CachedRetriever` 先归一化查询、再缓存检索结果，近似重复的提问只打一次上游：
+
+```php
+use Relay\Retrieval\ArrayCache;
+use Relay\Retrieval\CachedRetriever;
+use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\QueryNormalizer;
+
+$cached = new CachedRetriever(
+    new ClosureRetriever(fn (string $query, array $options): array => $kb->search($query, $options)),
+    new QueryNormalizer(['synonyms' => ['怎么退货' => '退货']]),
+    new ArrayCache(),                        // 或任何 CacheStore 实现（Redis 等）
+    ['index' => 'faq', 'ttl' => 300]
+);
+
+$results = $cached->retrieve('怎么退货？', ['top_k' => 5]);   // 未命中 -> 上游
+$results = $cached->retrieve('如何退货',  ['top_k' => 5]);   // 命中缓存
+
+$cached->invalidate('faq');              // 知识库更新后主动失效
+$stats = $cached->getStats();            // hits / misses / writes / hit_rate
+```
+
+归一化（全角半角、大小写、空白折叠、可选同义词与标点剔除）只作用于缓存键——你的
+Retriever 拿到的永远是原始 query；`filters` / `top_k` 等参数参与键，不同参数不串缓存。
+空结果默认不缓存（防负面缓存）。
+
+存储后端：内置 `ArrayCache` 是进程内存（适合 CLI / 常驻进程）；跨请求用内置的
+`RedisCacheStore`（ext-redis / Predis 直连），或框架适配器——Laravel 桥接自动装配
+（配置里写 `'store' => 'redis'`，`app('relay.retrieval_cache')` 直接用）、
+`ThinkCacheStore`（TP 6/8）、`SimpleCacheStore`（任意 PSR-16 后端，Symfony 用）。
+零第三方依赖。详见 [docs/retrieval-cache.md](./docs/retrieval-cache.md)。
+
 ## Laravel / Symfony 桥接
 
 核心是框架无关的 `RelayFactory`——从纯数组配置构建 Relay（校验 providers、装配重试/熔断/钩子），两个框架的桥接只是它的薄壳，配置项完全一致（见 `config/relay.php` 模板）。
@@ -448,6 +484,7 @@ composer test
 | `middleware.php` | 脱敏 + 闭包中间件 |
 | `batch.php` | 并发请求与单路错误隔离 |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
+| `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
 | `anthropic.php` | Anthropic provider 与跨协议降级 |
 
 ## API 稳定性（v1.0）
