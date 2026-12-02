@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.2] - 2026-12-02
+
+### Added
+
+- docs/getting-started.md: the full path from install to production config
+  (first request, fallback chain semantics, RelayFactory usage, streaming /
+  structured output / tools skeletons, production setup) with a
+  troubleshooting table and an explicit non-goals section.
+- docs/configuration.md: complete reference for every config key of
+  `RelayFactory` / `config/relay.php` (top-level keys, provider keys,
+  retry_strategy forms, middleware entry forms, `new Relay()` mapping).
+- Bilingual README: quick start now points to the array-driven setup, and a
+  new Documentation section indexes all guides and examples.
+
 ## [1.6.1] - 2026-12-02
 
 ### Added

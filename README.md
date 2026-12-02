@@ -64,6 +64,8 @@ echo $response->content;
 
 Protocol differences (`x-api-key` auth, top-level system prompt, content blocks, SSE events) are mapped away at the provider layer — the orchestration layer only knows the `Provider` contract.
 
+For production code prefer the array-driven `RelayFactory::fromArray()` (framework-agnostic). The full path from install to production config: [docs/getting-started.md](./docs/getting-started.md)（中文）; every config key: [docs/configuration.md](./docs/configuration.md)（中文）.
+
 ## Streaming
 
 `stream()` shares the same retry + fallback chain as `chat()`, but yields SSE chunks one by one:
@@ -104,6 +106,20 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
+
+## Documentation
+
+All guides are in Chinese; code samples are language-neutral.
+
+- [Getting started](./docs/getting-started.md) — the full path from install to production config, with a troubleshooting table
+- [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
+- [Function calling](./docs/function-calling.md) — complete tool-call loops
+- [Error handling](./docs/error-handling.md) — typed exception hierarchy and 429 Retry-After
+- [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
+- [Retry strategy](./docs/retry-strategy.md) — linear / exponential+jitter / custom
+- [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
+- [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
+- [Runnable examples](./examples/) — 11 scripts covering every major feature
 
 ## Circuit breaker
 

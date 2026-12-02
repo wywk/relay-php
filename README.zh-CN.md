@@ -64,6 +64,8 @@ echo $response->content;
 
 协议差异（`x-api-key` 认证、顶层 system、content blocks、SSE 事件）由 provider 层映射掉，编排层只认 `Provider` 接口。
 
+推荐生产代码用配置化构建（`RelayFactory::fromArray()`，纯数组配置、框架无关），完整路径见 [docs/getting-started.md](./docs/getting-started.md)，全部配置键见 [docs/configuration.md](./docs/configuration.md)。
+
 ## 流式输出
 
 `stream()` 与 `chat()` 共用同一套重试 + 降级链，但按 SSE 逐块产出：
@@ -104,6 +106,18 @@ foreach ($relay->stream(
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
+
+## 文档
+
+- [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
+- [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
+- [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环
+- [异常处理](./docs/error-handling.md) — 细分异常体系与 429 Retry-After
+- [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
+- [重试策略](./docs/retry-strategy.md) — linear / exponential+jitter / 自定义
+- [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
+- [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
+- [可运行示例](./examples/) — 11 个覆盖全部主要功能的示例脚本
 
 ## 熔断器
 

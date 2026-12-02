@@ -1,0 +1,100 @@
+# 配置参考
+
+> `RelayFactory::fromArray()` 与 Laravel / Symfony / `config/relay.php` 模板共用同一套配置键。所有键均可省略（除 `providers`），省略时使用默认值。
+
+## 完整示例
+
+```php
+use Relay\RelayFactory;
+
+$relay = RelayFactory::fromArray([
+    'providers' => [
+        [
+            'name' => 'deepseek',
+            'api_key' => getenv('DEEPSEEK_API_KEY'),
+            'base_uri' => 'https://api.deepseek.com/v1',
+            // 'type' => 'openai',        // 默认，可省略
+            // 'client' => $guzzleClient,  // 可选，省略时按 timeout 自动构建
+        ],
+        [
+            'name' => 'claude',
+            'type' => 'anthropic',        // Anthropic 协议必须显式声明
+            'api_key' => getenv('ANTHROPIC_API_KEY'),
+            'base_uri' => 'https://api.anthropic.com/v1',
+        ],
+    ],
+    'chain' => ['deepseek', 'claude'],  // 省略时按 providers 声明顺序
+    'max_retries' => 2,
+    'retry_delay_ms' => 300,
+    'retry_strategy' => 'exponential',  // 或配置数组 / 策略实例
+    'failure_threshold' => 3,
+    'reset_timeout_ms' => 30000,
+    'timeout' => 30,
+    'middleware' => [
+        ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
+    ],
+    'on_retry' => function (string $provider, int $attempt, Throwable $e, int $delayMs): void { /* ... */ },
+    'on_fallback' => function (string $from, ?string $to, ?Throwable $e): void { /* ... */ },
+    'logger' => $psr3Logger,
+]);
+
+$chain = RelayFactory::defaultChain($config); // 从同一份配置取出默认链
+$response = $relay->chat($chain, $request);
+```
+
+## 顶层配置键
+
+| 键 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `providers` | `list<array>` | **必填** | provider 定义列表，见下表 |
+| `chain` | `list<string>` | providers 声明顺序 | 默认降级链；调用时可传别的链 |
+| `max_retries` | `int` | `2` | 每个 provider 内部的最大重试次数 |
+| `retry_delay_ms` | `int` | `300` | 线性重试的固定延迟（毫秒）；选 exponential 时作为默认 base |
+| `retry_strategy` | `string\|array\|RetryStrategy` | `'linear'` | 重试策略，见下节 |
+| `failure_threshold` | `int` | `0`（关闭） | 连续失败达到该值触发熔断；`0` 表示禁用 |
+| `reset_timeout_ms` | `int` | `30000` | 熔断后的冷却时间（毫秒），到期放一次试探请求 |
+| `timeout` | `float` | `30.0` | 自动构建 Guzzle client 时的超时秒数 |
+| `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
+| `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
+| `on_fallback` | `callable` | `null` | `fn(string $from, ?string $to, ?Throwable $e)`；`$to === null` 表示链耗尽 |
+| `logger` | `LoggerInterface` | `null`（静默） | PSR-3；事件名 `relay.chat.ok` / `relay.chat.retry` / `relay.circuit.*` / `relay.hook.error` |
+
+## provider 配置键
+
+| 键 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `name` | `string` | ✓ | 链里引用的名字，如 `'deepseek'` |
+| `api_key` | `string` | ✓ | 非空 |
+| `base_uri` | `string` | ✓ | OpenAI-compatible 填到 `/v1`；Anthropic 填到 `/v1` |
+| `type` | `string` | | `'openai'`（默认）或 `'anthropic'` |
+| `client` | `ClientInterface` | | 自定义 Guzzle client（代理、日志中间件、超时细调）；省略时按 `timeout` 自动构建 |
+
+被 OpenAI-compatible 协议覆盖的服务：OpenAI、DeepSeek、通义（DashScope compatible-mode）、Moonshot、智谱、本地 Ollama / vLLM。
+
+## `retry_strategy` 取值
+
+| 形式 | 行为 |
+| --- | --- |
+| 省略 / `'linear'` | 固定延迟 = `retry_delay_ms`（与历史行为一致） |
+| `'exponential'` | `300 × 2^attempt`（base 取 `retry_delay_ms`），封顶 30s，±20% jitter |
+| `['type' => 'exponential', 'base_delay_ms' => 500, 'multiplier' => 2.0, 'max_delay_ms' => 30000, 'jitter_ratio' => 0.2]` | 指数退避，全部参数可调 |
+| `RetryStrategy` 实例 | 完全自定义，实现 `delayMs(int $attempt, ?Throwable $error): int` |
+
+**429 例外**：响应带 `Retry-After` 时，服务端指定值永远覆盖策略延迟。详见 [docs/retry-strategy.md](./retry-strategy.md)。
+
+## `middleware` 条目形式
+
+| 形式 | 说明 |
+| --- | --- |
+| `Middleware` 实例 | 原样使用 |
+| 任意 `callable` | 包装成 `CallbackMiddleware`；签名 `fn(ChatRequest $r, callable $next): ChatRequest` |
+| `['type' => 'redaction', 'preset' => 'common']` | 内置规则：手机号 / 邮箱 / 身份证号 |
+| `['type' => 'redaction', 'rules' => ['/regex/' => '[MASKED]']]` | 自定义规则，与 preset 合并（rules 优先） |
+| `['type' => 'redaction', 'include_system' => false]` | 跳过 system 消息不脱敏（默认 `true`，即 system 也脱敏） |
+| `['type' => 'callback', 'handler' => $callable]` | 同 callable 形式的数组写法 |
+
+中间件按注册顺序应用，作用于 `chat()` / `stream()` / `chatJson()` / `batch()` 的每一路请求。
+
+## 与 `new Relay()` 构造参数的对应
+
+`new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、hooks 只能通过 `addProvider` / `addMiddleware` / `onRetry` / `onFallback` 运行时注册。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
