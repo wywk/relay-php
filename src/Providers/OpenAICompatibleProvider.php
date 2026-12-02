@@ -7,8 +7,10 @@ namespace Relay\Providers;
 use Generator;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Utils;
-use Relay\Contracts\Provider;
+use Psr\Http\Message\ResponseInterface;
+use Relay\Contracts\AsyncProvider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\StreamDelta;
@@ -19,7 +21,7 @@ use Relay\Exceptions\ProviderException;
  * Talks to any provider that exposes an OpenAI-compatible /chat/completions endpoint.
  * Covers OpenAI, DeepSeek, Qwen (DashScope), Moonshot, Zhipu and most self-hosted runtimes.
  */
-final class OpenAICompatibleProvider implements Provider
+final class OpenAICompatibleProvider implements AsyncProvider
 {
     /** @var string */
     private string $name;
@@ -51,15 +53,48 @@ final class OpenAICompatibleProvider implements Provider
         try {
             $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/chat/completions', [
                 'json' => $request->toArray(),
-                'headers' => [
-                    'Authorization' => 'Bearer '.$this->apiKey,
-                    'Accept' => 'application/json',
-                ],
+                'headers' => $this->headers(),
             ]);
         } catch (GuzzleException $e) {
             throw ProviderErrorMapper::fromThrowable($this->name, $e);
         }
 
+        return $this->parseResponse($response);
+    }
+
+    public function chatAsync(ChatRequest $request): PromiseInterface
+    {
+        $promise = $this->client->requestAsync('POST', rtrim($this->baseUri, '/').'/chat/completions', [
+            'json' => $request->toArray(),
+            'headers' => $this->headers(),
+        ]);
+
+        // With http_errors=true a non-2xx rejects; fromThrowable recovers the
+        // response to classify 401/429/etc. Success goes through the same
+        // parser as chat() so both paths stay in sync.
+        return $promise->then(
+            function (ResponseInterface $response): ChatResponse {
+                return $this->parseResponse($response);
+            },
+            function (\Throwable $e): ChatResponse {
+                throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            }
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function headers(): array
+    {
+        return [
+            'Authorization' => 'Bearer '.$this->apiKey,
+            'Accept' => 'application/json',
+        ];
+    }
+
+    private function parseResponse(ResponseInterface $response): ChatResponse
+    {
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
 

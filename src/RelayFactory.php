@@ -7,10 +7,13 @@ namespace Relay;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
+use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider as ProviderContract;
 use Relay\Contracts\RetryStrategy;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
+use Relay\Middleware\CallbackMiddleware;
+use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Retry\ExponentialRetryStrategy;
@@ -37,6 +40,12 @@ use Relay\Retry\LinearRetryStrategy;
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
  *     'on_fallback' => ?callable(string $from, ?string $to, ?Throwable $e),
+ *     'middleware' => [                        // optional request pipeline, applied in order
+ *         ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
+ *         ['type' => 'redaction', 'rules' => ['/\d{4}-\d{4}/' => '[MASKED]']],
+ *         $middlewareInstance,                  // any Middleware
+ *         function ($request, $next) { ... },   // any callable
+ *     ],
  * ]
  */
 final class RelayFactory
@@ -72,6 +81,12 @@ final class RelayFactory
 
         foreach (array_values($providers) as $index => $item) {
             $relay->addProvider(self::buildProvider($item, $index, $config));
+        }
+
+        if (isset($config['middleware']) && is_array($config['middleware'])) {
+            foreach ($config['middleware'] as $spec) {
+                $relay->addMiddleware(self::buildMiddleware($spec));
+            }
         }
 
         if (isset($config['on_retry']) && is_callable($config['on_retry'])) {
@@ -113,6 +128,54 @@ final class RelayFactory
         }
 
         return $names;
+    }
+
+    /**
+     * Build one middleware from a config item. Accepts:
+     *  - a Middleware instance (used as-is);
+     *  - any callable (wrapped in CallbackMiddleware);
+     *  - ['type' => 'redaction', 'preset' => 'common'|null, 'rules' => [...],
+     *     'include_system' => bool];
+     *  - ['type' => 'callback', 'handler' => callable].
+     *
+     * @param mixed $spec
+     */
+    private static function buildMiddleware($spec): Middleware
+    {
+        if ($spec instanceof Middleware) {
+            return $spec;
+        }
+        if (is_callable($spec)) {
+            return new CallbackMiddleware($spec);
+        }
+        if (is_array($spec)) {
+            $type = isset($spec['type']) && is_string($spec['type']) ? $spec['type'] : 'redaction';
+
+            if ($type === 'redaction') {
+                $preset = isset($spec['preset']) && $spec['preset'] === 'common'
+                    ? RedactionMiddleware::commonRules()
+                    : [];
+                $rules = isset($spec['rules']) && is_array($spec['rules'])
+                    ? array_replace($preset, $spec['rules'])
+                    : $preset;
+
+                return new RedactionMiddleware(
+                    $rules,
+                    isset($spec['include_system']) ? (bool) $spec['include_system'] : true
+                );
+            }
+
+            if ($type === 'callback' && isset($spec['handler']) && is_callable($spec['handler'])) {
+                return new CallbackMiddleware($spec['handler']);
+            }
+
+            throw new RelayException(sprintf(
+                'Relay config error: unknown middleware type "%s".',
+                $type
+            ));
+        }
+
+        throw new RelayException('Relay config error: middleware item must be a Middleware, a callable or a config array.');
     }
 
     /**

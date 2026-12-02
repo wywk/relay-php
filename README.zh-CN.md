@@ -99,6 +99,8 @@ foreach ($relay->stream(
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
+- **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
+- **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -280,6 +282,33 @@ $relay = RelayFactory::fromArray([
 ```
 
 遇到带 `Retry-After` 的 429 时，服务端指定时间永远覆盖策略。自定义逻辑实现 `RetryStrategy` 接口即可。详见 [docs/retry-strategy.md](./docs/retry-strategy.md)。
+
+## 中间件管道与批量并发
+
+注册请求级中间件做脱敏、注入 header 或改写消息，每次调用（`chat` / `stream` / `chatJson` / `batch`）都会经过，先注册的在最外层，同步与异步路径共用：
+
+```php
+use Relay\Middleware\RedactionMiddleware;
+
+$relay->addMiddleware(new RedactionMiddleware(RedactionMiddleware::commonRules()));
+```
+
+并发发起多个请求——每路独立重试/降级/错误隔离，结果 key 与输入一致：
+
+```php
+use Relay\DTO\BatchResult;
+
+$results = $relay->batch(['deepseek', 'qwen'], [
+    'a' => new ChatRequest('deepseek-chat', [Message::user('问题一')]),
+    'b' => new ChatRequest('deepseek-chat', [Message::user('问题二')]),
+], 4); // 并发上限
+
+foreach ($results as $key => $result) {
+    echo $result->ok ? $result->response->content : $result->error->getMessage();
+}
+```
+
+单路失败不会中断整批。内置 provider 用 Guzzle `requestAsync()` 真并发；自定义 provider 也能用（除非实现 `AsyncProvider::chatAsync()`，否则顺序执行）。注意：异步路径的重试不 sleep，详见 [docs/middleware-and-batch.md](./docs/middleware-and-batch.md)。
 
 ## Laravel / Symfony 桥接
 

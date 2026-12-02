@@ -99,6 +99,8 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay.
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
 - **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
+- **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
+- **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -280,6 +282,33 @@ $relay = RelayFactory::fromArray([
 ```
 
 A 429 with `Retry-After` always overrides the strategy. Implement `RetryStrategy` for custom logic. See [docs/retry-strategy.md](./docs/retry-strategy.md)（中文）.
+
+## Middleware pipeline & batch
+
+Register request-level middlewares for redaction, header injection or message rewriting. They run on every call (`chat` / `stream` / `chatJson` / `batch`), outermost first, and are shared by sync and async paths:
+
+```php
+use Relay\Middleware\RedactionMiddleware;
+
+$relay->addMiddleware(new RedactionMiddleware(RedactionMiddleware::commonRules()));
+```
+
+Fan out requests concurrently — each item keeps its own retry/fallback/error handling and results are keyed like the input:
+
+```php
+use Relay\DTO\BatchResult;
+
+$results = $relay->batch(['deepseek', 'qwen'], [
+    'a' => new ChatRequest('deepseek-chat', [Message::user('Q1')]),
+    'b' => new ChatRequest('deepseek-chat', [Message::user('Q2')]),
+], 4); // concurrency cap
+
+foreach ($results as $key => $result) {
+    echo $result->ok ? $result->response->content : $result->error->getMessage();
+}
+```
+
+One failed item never aborts the batch. Built-in providers use Guzzle `requestAsync()` for real concurrency; custom providers work too (sequentially unless they implement `AsyncProvider::chatAsync()`). Note: async retries do not sleep — see [docs/middleware-and-batch.md](./docs/middleware-and-batch.md)（中文）.
 
 ## Laravel / Symfony bridges
 

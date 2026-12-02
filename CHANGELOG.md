@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-02
+
+### Added
+
+- Request-level middleware pipeline: `Relay\Contracts\Middleware` (onion-style
+  `ChatRequest -> ChatRequest`), `Relay\Pipeline`, and `Relay::addMiddleware()`.
+  Middlewares run on `chat` / `stream` / `chatJson` / `batch`, shared by sync and
+  async paths. Built-in `CallbackMiddleware` and `RedactionMiddleware` (with
+  `commonRules()` for phone / email / Chinese ID; optional `include_system`).
+- Concurrent `Relay::batch($chain, $requests, $concurrency)` via Guzzle promises.
+  Results are keyed like the input and returned as `BatchResult` objects with
+  per-item error isolation. Optional concurrency cap; the middleware pipeline
+  is applied to every item.
+- Optional `Relay\Contracts\AsyncProvider` interface (`chatAsync()`), implemented
+  by the built-in OpenAI-compatible and Anthropic providers for real concurrency.
+  Plain `Provider` implementations still work in `batch()` (sequentially).
+- `RelayFactory` / `config/relay.php` support a `middleware` config array
+  (redaction preset/rules, Middleware instances or callables).
+- `docs/middleware-and-batch.md` guide and bilingual README sections.
+
+### Notes
+
+- Async batch retries do not sleep (a blocking delay would stall the whole
+  batch); the computed delay is still reported through logs, `onRetry` and
+  `RateLimitException::$retryAfterMs`.
+- Custom providers are backward compatible: `AsyncProvider` is optional and
+  `Provider` continues to be the required contract.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added

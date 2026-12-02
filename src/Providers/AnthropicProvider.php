@@ -7,8 +7,10 @@ namespace Relay\Providers;
 use Generator;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Utils;
-use Relay\Contracts\Provider;
+use Psr\Http\Message\ResponseInterface;
+use Relay\Contracts\AsyncProvider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
@@ -36,7 +38,7 @@ use Relay\Exceptions\ProviderException;
  * Implements the same Provider contract as OpenAICompatibleProvider, so it
  * participates in the same retry / fallback / circuit-breaker orchestration.
  */
-final class AnthropicProvider implements Provider
+final class AnthropicProvider implements AsyncProvider
 {
     /** @var string */
     private string $name;
@@ -83,6 +85,28 @@ final class AnthropicProvider implements Provider
             throw ProviderErrorMapper::fromThrowable($this->name, $e);
         }
 
+        return $this->parseResponse($response);
+    }
+
+    public function chatAsync(ChatRequest $request): PromiseInterface
+    {
+        $promise = $this->client->requestAsync('POST', rtrim($this->baseUri, '/').'/messages', [
+            'json' => $this->buildPayload($request),
+            'headers' => $this->headers(),
+        ]);
+
+        return $promise->then(
+            function (ResponseInterface $response): ChatResponse {
+                return $this->parseResponse($response);
+            },
+            function (\Throwable $e): ChatResponse {
+                throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            }
+        );
+    }
+
+    private function parseResponse(ResponseInterface $response): ChatResponse
+    {
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
 

@@ -60,4 +60,12 @@ return [
     // Event hooks (callables). See README "事件钩子".
     // 'on_retry' => null,
     // 'on_fallback' => null,
+
+    // Request-level middleware pipeline, applied in order on every call.
+    // Each item may be a Middleware instance, a callable, or a config array:
+    // 'middleware' => [
+    //     ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
+    //     ['type' => 'redaction', 'rules' => ['/\d{4}-\d{4}/' => '[MASKED]']],
+    // ],
+    // 'middleware' => [],
 ];

@@ -4,10 +4,16 @@ declare(strict_types=1);
 
 namespace Relay;
 
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Promise\Utils;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Relay\Contracts\AsyncProvider;
+use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider;
 use Relay\Contracts\RetryStrategy;
+use Relay\DTO\BatchResult;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
@@ -50,6 +56,9 @@ final class Relay
 
     /** @var list<callable> notified when falling through: fn(string $from, ?string $to, \Throwable $error) */
     private array $fallbackHooks = [];
+
+    /** @var Pipeline|null lazily built request middleware pipeline */
+    private ?Pipeline $pipeline = null;
 
     public function __construct(
         int $maxRetries = 2,
@@ -101,6 +110,34 @@ final class Relay
         $this->fallbackHooks[] = $hook;
 
         return $this;
+    }
+
+    /**
+     * Register a request-level middleware. Middlewares run in registration
+     * order on every call (chat / stream / chatJson / batch), outermost first.
+     * Use them for redaction, header injection or message rewriting — never
+     * for tool execution or business logic.
+     */
+    public function addMiddleware(Middleware $middleware): self
+    {
+        if ($this->pipeline === null) {
+            $this->pipeline = new Pipeline();
+        }
+        $this->pipeline->add($middleware);
+
+        return $this;
+    }
+
+    /**
+     * Apply the middleware pipeline to a request, if any middlewares exist.
+     */
+    private function applyMiddlewares(ChatRequest $request): ChatRequest
+    {
+        if ($this->pipeline === null) {
+            return $request;
+        }
+
+        return $this->pipeline->transform($request);
     }
 
     private function fireRetryHooks(string $provider, int $attempt, \Throwable $error, int $delayMs): void
@@ -165,6 +202,8 @@ final class Relay
         if ($chain === []) {
             throw new RelayException('Provider chain must not be empty.');
         }
+
+        $request = $this->applyMiddlewares($request);
 
         $lastError = null;
         $allSkipped = true;
@@ -269,6 +308,8 @@ final class Relay
         if ($chain === []) {
             throw new RelayException('Provider chain must not be empty.');
         }
+
+        $request = $this->applyMiddlewares($request);
 
         $lastError = null;
         $allSkipped = true;
@@ -392,6 +433,8 @@ final class Relay
      */
     public function chatJson(array $chain, ChatRequest $request, array $schema): array
     {
+        $request = $this->applyMiddlewares($request);
+
         if ($request->jsonSchema === null) {
             $request = $this->withJsonSchema($request, $schema);
         }
@@ -484,6 +527,164 @@ final class Relay
             'All providers failed to produce schema-valid JSON.',
             0,
             $lastError
+        );
+    }
+
+    /**
+     * Fan out several chat requests concurrently and collect one result per
+     * input. One failed request never aborts the others: each item resolves to
+     * a BatchResult carrying either the response or the error.
+     *
+     * Requests may be a list or a keyed array; result keys match input keys.
+     * Middlewares are applied to each request before dispatch. Circuit
+     * breaking, retries and fallback are honored per item.
+     *
+     * Note: retries in the async path do not sleep (a blocking usleep would
+     * stall the whole batch). The computed delay is still reported via logs,
+     * onRetry hooks and RateLimitException::$retryAfterMs so callers can act
+     * on it. Use a low maxRetries for latency-sensitive batches.
+     *
+     * @param  list<string>  $chain  provider names in priority order
+     * @param  array<array-key, ChatRequest>  $requests
+     * @return array<array-key, BatchResult>
+     */
+    public function batch(array $chain, array $requests, int $concurrency = 0): array
+    {
+        if ($chain === []) {
+            throw new RelayException('Provider chain must not be empty.');
+        }
+        if ($requests === []) {
+            return [];
+        }
+
+        $chainNames = array_values($chain);
+        $keys = array_keys($requests);
+        $chunks = $concurrency > 0 ? array_chunk($keys, $concurrency, true) : [$keys];
+        $results = [];
+
+        foreach ($chunks as $chunk) {
+            $promises = [];
+            foreach ($chunk as $key) {
+                $request = $this->applyMiddlewares($requests[$key]);
+                $promises[$key] = $this->dispatchAsync($chainNames, $request)
+                    ->then(
+                        static function (ChatResponse $response) use ($key): BatchResult {
+                            return BatchResult::success($response, $key);
+                        },
+                        static function (\Throwable $e) use ($key): BatchResult {
+                            return BatchResult::failure($e, $key);
+                        }
+                    );
+            }
+
+            foreach (Utils::all($promises)->wait() as $key => $result) {
+                $results[$key] = $result;
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Build a promise for one request over the provider chain (async mirror of
+     * chat()). Rejects with a RelayException when the chain is exhausted.
+     *
+     * @param  list<string>  $chainNames
+     */
+    private function dispatchAsync(array $chainNames, ChatRequest $request): PromiseInterface
+    {
+        return $this->tryChainAsync($chainNames, 0, $request);
+    }
+
+    /**
+     * @param  list<string>  $chainNames
+     */
+    private function tryChainAsync(array $chainNames, int $index, ChatRequest $request): PromiseInterface
+    {
+        $count = count($chainNames);
+        if ($index >= $count) {
+            return Create::rejectionFor(new RelayException('All providers failed.'));
+        }
+
+        $name = $chainNames[$index];
+        $provider = $this->providers[$name] ?? null;
+        if ($provider === null) {
+            return Create::rejectionFor(new RelayException(sprintf('Provider "%s" is not registered.', $name)));
+        }
+
+        $breaker = $this->breakerFor($name);
+        if ($breaker !== null && ! $breaker->allows()) {
+            return $this->tryChainAsync($chainNames, $index + 1, $request);
+        }
+
+        return $this->tryAttemptAsync($chainNames, $index, $provider, $breaker, $request, 0);
+    }
+
+    /**
+     * @param  list<string>  $chainNames
+     */
+    private function tryAttemptAsync(
+        array $chainNames,
+        int $index,
+        Provider $provider,
+        ?CircuitBreaker $breaker,
+        ChatRequest $request,
+        int $attempt
+    ): PromiseInterface {
+        $name = $chainNames[$index];
+        $startedAt = microtime(true);
+
+        if ($provider instanceof AsyncProvider) {
+            $promise = $provider->chatAsync($request);
+        } else {
+            try {
+                $promise = Create::promiseFor($provider->chat($request));
+            } catch (\Throwable $e) {
+                $promise = Create::rejectionFor($e);
+            }
+        }
+
+        $nextProvider = $index + 1 < count($chainNames) ? $chainNames[$index + 1] : null;
+
+        return $promise->then(
+            function (ChatResponse $response) use ($breaker, $name, $request, $startedAt): ChatResponse {
+                if ($breaker !== null) {
+                    $breaker->recordSuccess();
+                }
+                $this->logger->info('relay.batch.ok', [
+                    'provider' => $name,
+                    'model' => $request->model,
+                    'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                ]);
+
+                return $response;
+            },
+            function (\Throwable $e) use ($chainNames, $index, $name, $provider, $breaker, $request, $attempt, $nextProvider): PromiseInterface {
+                if ($breaker !== null) {
+                    $breaker->recordFailure();
+                }
+
+                $delayMs = $this->retryDelayFor($e, $attempt);
+                $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
+                $this->logger->warning('relay.batch.retry', [
+                    'provider' => $name,
+                    'attempt' => $attempt + 1,
+                    'error' => $e->getMessage(),
+                    'error_type' => get_class($e),
+                    'delay_ms' => $delayMs,
+                    'request_id' => $e instanceof ProviderException ? $e->requestId : null,
+                ]);
+
+                $breakerOpen = $breaker !== null && $breaker->isOpen();
+                if (! $breakerOpen && $attempt < $this->maxRetries) {
+                    // No blocking sleep here: it would stall the whole batch.
+                    return $this->tryAttemptAsync($chainNames, $index, $provider, $breaker, $request, $attempt + 1);
+                }
+
+                $this->fireFallbackHooks($name, $nextProvider, $e);
+
+                return $this->tryChainAsync($chainNames, $index + 1, $request);
+            }
         );
     }
 
