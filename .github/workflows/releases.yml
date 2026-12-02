@@ -37,11 +37,6 @@ jobs:
           fi
 
           for TAG in $TAGS; do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              echo "release for $TAG already exists, skipping"
-              continue
-            fi
-
             # Extract the matching "## [x.y.z]" section from CHANGELOG.md
             VERSION="${TAG#v}"
             NOTES=$(awk -v ver="$VERSION" '
