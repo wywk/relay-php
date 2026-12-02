@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] - 2026-12-02
+
+### Added
+
+- Prompt helpers: `Relay\Prompt::chat()` (one-shot system + user into a
+  `ChatRequest`), `Prompt::fewShot()` (example pairs become alternating
+  user/assistant messages), and `Prompt::template()` (`{{name}}` interpolation
+  that throws on missing variables instead of sending a half-filled prompt).
+- Fluent conversation builder: `Relay\Conversation` with `create()` /
+  `fromMessages()` / `system()` / `user()` / `assistant()` / `append()`, reading
+  out via `toMessages()` or wrapping into a request via `request()`.
+- docs/prompt-helpers.md, bilingual README feature + section.
+- 19 new tests; full suite 141 tests / 414 assertions on PHP 7.4 and 8.2.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added

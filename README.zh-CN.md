@@ -101,6 +101,7 @@ foreach ($relay->stream(
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
+- **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -309,6 +310,33 @@ foreach ($results as $key => $result) {
 ```
 
 单路失败不会中断整批。内置 provider 用 Guzzle `requestAsync()` 真并发；自定义 provider 也能用（除非实现 `AsyncProvider::chatAsync()`，否则顺序执行）。注意：异步路径的重试不 sleep，详见 [docs/middleware-and-batch.md](./docs/middleware-and-batch.md)。
+
+## Prompt 构造助手
+
+不再手写 message 数组。`Prompt` 和 `Conversation` 只返回普通 DTO——Relay 不会对你隐藏它们。
+
+```php
+use Relay\Conversation;
+use Relay\Prompt;
+
+// 单轮：可选 system + 一次 user 提问，直接包成 ChatRequest。
+$request = Prompt::chat('deepseek-chat', '用一句话介绍 Relay', null, 0.7);
+
+// Few-shot：示例对转成交替的 user/assistant 消息。
+$messages = Prompt::fewShot('Translate "cat"', [['dog', '狗'], ['bird', '鸟']], '你是翻译器');
+
+// 占位符插值——{{name}} / {{ name }}，变量缺失直接抛异常。
+$prompt = Prompt::template('总结发给 {{name}} 的邮件', ['name' => $name]);
+
+// 链式多轮 builder。
+$request = Conversation::create('你是一名翻译助手')
+    ->user('hello')
+    ->assistant('你好')
+    ->user('goodbye')
+    ->request('deepseek-chat', 0.3, 1024);
+```
+
+`Prompt::template()` 遇到缺失变量会抛异常，而不是静默发送半填的 prompt。`Conversation` builder 也能通过 `fromMessages()` / `append()` 接收预构建消息——工具调用循环的典型组合。详见 [docs/prompt-helpers.md](./docs/prompt-helpers.md)。
 
 ## Laravel / Symfony 桥接
 

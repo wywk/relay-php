@@ -101,6 +101,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
+- **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -309,6 +310,33 @@ foreach ($results as $key => $result) {
 ```
 
 One failed item never aborts the batch. Built-in providers use Guzzle `requestAsync()` for real concurrency; custom providers work too (sequentially unless they implement `AsyncProvider::chatAsync()`). Note: async retries do not sleep — see [docs/middleware-and-batch.md](./docs/middleware-and-batch.md)（中文）.
+
+## Prompt helpers
+
+Stop hand-writing message arrays. `Prompt` and `Conversation` return plain DTOs — Relay never hides them from you.
+
+```php
+use Relay\Conversation;
+use Relay\Prompt;
+
+// One-shot: optional system + one user turn, straight into a ChatRequest.
+$request = Prompt::chat('deepseek-chat', '用一句话介绍 Relay', null, 0.7);
+
+// Few-shot: example pairs become alternating user/assistant messages.
+$messages = Prompt::fewShot('Translate "cat"', [['dog', '狗'], ['bird', '鸟']], '你是翻译器');
+
+// Template interpolation — {{name}} / {{ name }}, missing variables throw.
+$prompt = Prompt::template('总结发给 {{name}} 的邮件', ['name' => $name]);
+
+// Fluent multi-turn builder.
+$request = Conversation::create('你是一名翻译助手')
+    ->user('hello')
+    ->assistant('你好')
+    ->user('goodbye')
+    ->request('deepseek-chat', 0.3, 1024);
+```
+
+`Prompt::template()` throws on missing variables instead of silently sending a half-filled prompt. The `Conversation` builder also accepts pre-built messages via `fromMessages()` / `append()` — handy for tool call loops. See [docs/prompt-helpers.md](./docs/prompt-helpers.md)（中文）.
 
 ## Laravel / Symfony bridges
 
