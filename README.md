@@ -203,6 +203,7 @@ $r = $ai->answerWithContext('What is the return policy?');     // answer + cited
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Zero new dependencies; the existing caches stack on top.
+- **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency.
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
 - **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere.
 - **Semantic cache** — embed the query, reuse near-duplicate retrieval results from a vector store above a similarity threshold; Milvus REST v2 backend (auto-create collection) or zero-dependency in-memory store; options-isolated, TTL, stats, graceful degradation.
@@ -227,6 +228,7 @@ All guides are in Chinese; code samples are language-neutral.
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
 - [Knowledge base](./docs/rag/knowledge-base.md) — documents → chunks → vectors → grounded answers
+- [Document loaders](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / directory trees → semantic sections
 - [Retrieval cache](./docs/rag/retrieval-cache.md) — query normalization + result caching
 - [Cache integrations](./docs/rag/cache-integrations.md) — one `store` entry for Redis / Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Framework integration](./docs/rag/framework-integration.md) — end-to-end wiring for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
@@ -236,7 +238,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 20 scripts covering every major feature
+- [Runnable examples](./examples/) — 21 scripts covering every major feature
 
 ## Development
 
@@ -252,6 +254,7 @@ the environment; `context-trimming.php` is fully offline:
 | --- | --- |
 | `quickstart.php` | `AI` facade: preset, chain, ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
+| `document-loaders.php` | Offline: Markdown/HTML/TXT/directory loading, front matter and ancestor-path metadata |
 | `basic.php` | Minimal chat with retry + fallback chain |
 | `streaming.php` | SSE streaming deltas |
 | `chat-session.php` | Multi-turn chat: Conversation history + MessageWindow trimming + streaming replies |

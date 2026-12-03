@@ -60,6 +60,8 @@ $response = $relay->chat($chain, $request);
 | `logger` | `LoggerInterface` | `null`（静默） | PSR-3；事件名 `relay.chat.ok` / `relay.chat.retry` / `relay.circuit.*` / `relay.hook.error` |
 | `retrieval_cache` | `array` | — | RAG 检索缓存配置，**不传入 `fromArray()`**，用 `RelayFactory::cachedRetriever()` 单独构建，见下节 |
 
+RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRetriever()` / `knowledgeBase()` / `documentLoader()` / `embedder()`，配置键见下文末尾三节。
+
 ## provider 配置键
 
 | 键 | 类型 | 必填 | 说明 |
@@ -129,4 +131,82 @@ $cached = RelayFactory::cachedRetriever([
 $results = $cached->retrieve('怎么退货？', ['top_k' => 5]);
 $cached->invalidate('faq');   // 知识库更新后主动失效
 $cached->getStats();          // hits / misses / writes / hit_rate
+```
+
+## `semanticRetriever()`（语义相似缓存）
+
+近似重复的提问（换了措辞、错别字）直接返回缓存结果。独立构建，完整说明见 [docs/rag/semantic-cache.md](./rag/semantic-cache.md)：
+
+```php
+use Relay\RelayFactory;
+
+$semantic = RelayFactory::semanticRetriever([
+    'inner' => $kb->retriever(),   // 必填：真实检索逻辑（Retriever 或 callable）
+    'embedder' => [                // 必填：EmbeddingProvider 实例或 embedder() 配置数组
+        'name' => 'siliconflow',
+        'api_key' => getenv('SILICONFLOW_API_KEY'),
+        'base_uri' => 'https://api.siliconflow.cn/v1',
+        'model' => 'BAAI/bge-m3',
+    ],
+    'vector_store' => null,        // null = 内存实现；Milvus 见下表
+    'index' => 'default',          // 命名空间（统计/钩子用）
+    'threshold' => 0.92,           // 余弦相似度门槛（0..1），高于它才算命中
+    'top_k' => 1,
+    'ttl' => 300,                  // 秒；0 = 不过期
+    'cache_empty' => false,        // 是否缓存空结果
+    // 钩子：on_semantic_hit / on_semantic_miss / on_semantic_error
+]);
+```
+
+`vector_store` 传 Milvus（语义缓存建议独立 collection，与知识库分开）：
+
+```php
+'vector_store' => ['type' => 'milvus', 'base_uri' => 'http://127.0.0.1:19530',
+                   'token' => 'root:Milvus', 'collection' => 'relay_semantic',
+                   'dimension' => 1024, 'auto_create' => true],
+```
+
+embedding 或向量库异常时自动降级走 `inner`，主流程不受影响。命中/未命中统计：`$semantic->getStats()`。
+
+## `knowledgeBase()`（知识库）
+
+文档 → 切分 → 向量化 → 检索 → 生成的一条龙，配置说明见 [docs/rag/knowledge-base.md](./rag/knowledge-base.md)：
+
+```php
+use Relay\RelayFactory;
+
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [...],           // 必填，同上
+    'vector_store' => null,        // null = 内存实现；或 Milvus 配置（见上节）
+    'splitter' => [                // 兜底切长段；省略时默认 character 800/100
+        'type' => 'character',
+        'chunk_size' => 800,
+        'chunk_overlap' => 100,
+    ],
+    'index' => 'faq',              // 共享一个向量库时的命名空间
+    'top_k' => 5,                  // 检索条数
+    'min_score' => 0.3,            // 相似度下限，过滤无关结果
+]);
+
+$kb->ingest($documents);          // Document[]；重复 id 覆盖不重复
+$kb->ingestText('纯文本内容', ['category' => 'faq']);
+$results = $kb->search('怎么退货？');
+$retriever = $kb->retriever();    // 标准 Retriever，可套任何缓存层
+```
+
+## `documentLoader()`（文档加载器）
+
+把文件/目录读成语义完整的 `Document[]`，交给 `ingest()` 兜底切分，见 [docs/rag/document-loaders.md](./rag/document-loaders.md)：
+
+| 键 | 适用类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `type` | 全部 | `'text'` | `'text'` / `'markdown'` / `'html'` / `'directory'`（别名 `txt` `md` `dir`） |
+| `metadata` | 全部 | `[]` | 合并进每个 Document 的元数据（如 `['category' => 'docs']`） |
+| `loader` | 全部 | — | 直接传 `DocumentLoader` 实例，其余键忽略 |
+| `recursive` | `directory` | `true` | 是否递归子目录 |
+| `extensions` | `directory` | `md/html/txt` | 扩展名 → type 映射，如 `['md' => 'markdown']`；未列出的扩展名跳过 |
+
+```php
+$loader = RelayFactory::documentLoader(['type' => 'directory', 'metadata' => ['category' => 'faq']]);
+$kb->ingest($loader->load('/path/to/docs'));
 ```

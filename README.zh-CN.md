@@ -197,6 +197,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；零新增依赖，已有的检索缓存可以直接叠加。
+- **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
 - **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
@@ -219,6 +220,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
 - [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答
+- [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / 目录树 → 语义分段
 - [检索缓存](./docs/rag/retrieval-cache.md) — 查询归一化与结果缓存
 - [缓存接入统一指南](./docs/rag/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
 - [各框架接入指南](./docs/rag/framework-integration.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 端到端接入
@@ -228,7 +230,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 
 **其他**
 
-- [可运行示例](./examples/) — 20 个覆盖全部主要功能的示例脚本
+- [可运行示例](./examples/) — 21 个覆盖全部主要功能的示例脚本
 
 ## 开发
 
@@ -243,6 +245,7 @@ composer test
 | --- | --- |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
+| `document-loaders.php` | 离线：Markdown/HTML/TXT/目录加载，front matter 与祖先链元数据 |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |
 | `chat-session.php` | 多轮对话：Conversation 记历史 + MessageWindow 裁剪 + 流式回复 |

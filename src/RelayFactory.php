@@ -8,6 +8,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
 use Relay\Contracts\EmbeddingProvider;
+use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\VectorStore as VectorStoreContract;
 use Relay\Contracts\Provider as ProviderContract;
@@ -25,10 +26,14 @@ use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\CharacterTextSplitter;
 use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\DirectoryLoader;
+use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
+use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
 use Relay\Retrieval\QueryNormalizer;
 use Relay\Retrieval\SemanticCachedRetriever;
+use Relay\Retrieval\TextLoader;
 use Relay\Retry\ExponentialRetryStrategy;
 use Relay\Retry\LinearRetryStrategy;
 
@@ -379,6 +384,61 @@ final class RelayFactory
             isset($config['top_k']) ? (int) $config['top_k'] : 5,
             isset($config['min_score']) ? (float) $config['min_score'] : 0.01
         );
+    }
+
+    /**
+     * Build a document loader from a plain array config. Loaders turn files
+     * or directories into Documents for KnowledgeBase::ingest():
+     *
+     *   $kb->ingest(RelayFactory::documentLoader(['type' => 'markdown'])->load($path));
+     *
+     * Config shape:
+     * [
+     *     'type'       => 'text' | 'markdown' | 'html' | 'directory',  (default 'text')
+     *     'metadata'   => ['category' => 'docs', ...],                  // merged into every document
+     *     // directory only:
+     *     'recursive'  => true,
+     *     'extensions' => ['md' => 'markdown', 'txt' => 'text', ...],  // extension => type
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function documentLoader(array $config): DocumentLoaderContract
+    {
+        if (isset($config['loader']) && $config['loader'] instanceof DocumentLoaderContract) {
+            return $config['loader'];
+        }
+
+        $type = isset($config['type']) ? strtolower((string) $config['type']) : 'text';
+        $metadata = isset($config['metadata']) && is_array($config['metadata'])
+            ? $config['metadata']
+            : [];
+
+        switch ($type) {
+            case 'text':
+            case 'txt':
+                return new TextLoader($metadata);
+            case 'markdown':
+            case 'md':
+                return new MarkdownLoader($metadata);
+            case 'html':
+                return new HtmlLoader($metadata);
+            case 'directory':
+            case 'dir':
+                return new DirectoryLoader(
+                    isset($config['extensions']) && is_array($config['extensions'])
+                        ? $config['extensions']
+                        : null,
+                    null,
+                    ! isset($config['recursive']) || filter_var($config['recursive'], FILTER_VALIDATE_BOOLEAN),
+                    $metadata
+                );
+            default:
+                throw new RelayException(sprintf(
+                    'Relay config error: unknown document loader type "%s" (expected text/markdown/html/directory).',
+                    $type
+                ));
+        }
     }
 
     /**

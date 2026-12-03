@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.11.0] - 2026-12-03
+
+### Added
+
+- Document loaders, the front half of the RAG pipeline. New
+  `Contracts/DocumentLoader` (`load(string $source): list<Document>`) with
+  four zero-dependency implementations:
+  - `Retrieval/TextLoader`: whole file as one document.
+  - `Retrieval/MarkdownLoader`: splits by ATX headings (#..######, fenced
+    code blocks respected), parses flat `key: value` front matter into
+    metadata, and carries `title` / `level` / `heading_path` ancestor chains
+    plus `section_index` on every section; empty sections skipped.
+  - `Retrieval/HtmlLoader`: strips script/style/noscript/template and
+    comments, decodes entities, keeps `<title>` as metadata.
+  - `Retrieval/DirectoryLoader`: recursive walk dispatching by extension
+    (md/markdown, html/htm, txt/text; unknown skipped), custom extension
+    map, recursive toggle, deterministic output order.
+- `RelayFactory::documentLoader()` config builder (`type` / `metadata` /
+  `recursive` / `extensions`, or a loader instance passthrough).
+- `tests/DocumentLoaderTest.php`: 15 offline cases (heading stacks, front
+  matter precedence, fence awareness, entity decoding, tree dispatch,
+  factory wiring).
+- `examples/document-loaders.php`: fully offline demo generating sample
+  files in a temp dir and printing each loader's output.
+- `docs/rag/document-loaders.md`: loader guide with metadata merge order,
+  markdown/html specifics, and PDF/DOCX suggestions via the contract.
+- Docs completion pass: `getting-started.md` gains a knowledge-base (RAG)
+  chapter, the Hyperf integration entry, and three RAG troubleshooting rows;
+  `configuration.md` documents `semanticRetriever()` / `knowledgeBase()` /
+  `documentLoader()` config keys; `rag/knowledge-base.md` gains a loader
+  chapter and cross-links.
+
 ## [1.10.2] - 2026-12-03
 
 ### Added

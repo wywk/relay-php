@@ -130,7 +130,36 @@ echo $ai->askWithRetriever('商品怎么退', $semantic);
 也可以把缓存后的 retriever 交给 `withKnowledgeBase()` 之外的路径：
 `AI::answerWithRetriever()` 接受任意 `Retriever`，是给自定义检索源留的口子。
 
-## 5. 切分策略
+## 5. 从文件入库：文档加载器
+
+真实语料通常是文件或目录。加载器负责**按结构切好段**（Markdown 按标题层级、HTML 剥标签、目录递归分发），
+`ingest()` 对超长段落再兜底切分。四种内置加载器全部零依赖：
+
+```php
+use Relay\RelayFactory;
+use Relay\Retrieval\DirectoryLoader;
+use Relay\Retrieval\MarkdownLoader;
+
+// 直接用（最常见：整个 docs 目录一次性入库）
+$kb->ingest((new DirectoryLoader())->load('/path/to/docs'));
+
+// 单个 Markdown：front matter 并入 metadata，每段带 heading_path 祖先链
+$kb->ingest((new MarkdownLoader(['category' => 'faq']))->load('/docs/faq.md'));
+
+// 配置化构建
+$loader = RelayFactory::documentLoader([
+    'type' => 'directory',       // text | markdown | html | directory
+    'metadata' => ['category' => 'docs'],
+    'recursive' => true,
+    'extensions' => ['md' => 'markdown', 'html' => 'html', 'txt' => 'text'],
+]);
+$kb->ingest($loader->load('/path/to/docs'));
+```
+
+加载器的完整行为（front matter 解析、`heading_path` 祖先链、代码块防误切、扩展名映射）
+见 [document-loaders.md](./document-loaders.md)；离线示例 [`examples/document-loaders.php`](../../examples/document-loaders.php)。
+
+## 6. 切分策略
 
 内置 `CharacterTextSplitter` 按 Unicode 字符切分（中文不会被切坏），优先在换行或句号处断句：
 
@@ -146,7 +175,7 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 自定义切分实现 `Relay\Contracts\TextSplitter` 即可（比如按 Markdown 标题切）。每个切片都会
 继承原文档的 metadata，并补上 `source` 和 `chunk_index`。
 
-## 6. 参数与生产注意
+## 7. 参数与生产注意
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -161,8 +190,9 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 - **DeepSeek 没有 embeddings 接口**：生成继续用 DeepSeek，向量化换智谱 / 硅基流动 / 百炼 / Ollama。
 - **空检索结果**：`answerWithContext()` 会把问题原样发给模型并带上"资料不足说不知道"的 system 提示，不会凭空编造上下文。
 
-## 7. 相关文档
+## 8. 相关文档
 
+- [文档加载器](./document-loaders.md) — 文件/目录 → Document，按结构切分
 - [Embeddings](../rag/embeddings.md) — 配置任意 OpenAI 兼容向量化端点
 - [检索缓存](./retrieval-cache.md) — 归一化 + 结果缓存
 - [语义相似缓存](./semantic-cache.md) — 基于相似度的缓存

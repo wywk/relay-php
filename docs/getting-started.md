@@ -11,9 +11,10 @@
 5. [流式输出](#流式输出)
 6. [结构化输出](#结构化输出)
 7. [工具调用（Function calling）](#工具调用function-calling)
-8. [生产级配置](#生产级配置)
-9. [框架集成](#框架集成)
-10. [常见问题排查](#常见问题排查)
+8. [知识库问答（RAG）](#知识库问答rag)
+9. [生产级配置](#生产级配置)
+10. [框架集成](#框架集成)
+11. [常见问题排查](#常见问题排查)
 
 ## 安装
 
@@ -184,6 +185,49 @@ $result = $relay->chat(['deepseek'], new ChatRequest(
 echo $result->content;
 ```
 
+## 知识库问答（RAG）
+
+内置了从文档到回答的完整链路：**加载 → 切分 → 向量化 → 入库 → 检索 → 生成**，零第三方依赖（向量库可选内存实现或 Milvus）。
+
+三步搭建：
+
+```php
+use Relay\AI;
+use Relay\RelayFactory;
+
+// ① 知识库：embedding 模型 + 向量库（省略 vector_store 用内存实现）
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [
+        'name' => 'siliconflow',
+        'api_key' => getenv('SILICONFLOW_API_KEY'),
+        'base_uri' => 'https://api.siliconflow.cn/v1',
+        'model' => 'BAAI/bge-m3',            // 维度 1024，与 vector_store 的 dimension 一致
+    ],
+    'index' => 'faq',
+    'top_k' => 5,
+    'min_score' => 0.3,
+]);
+
+// ② 入库：文档加载器按结构切好段，ingest 兜底切长段并批量向量化
+$kb->ingest(RelayFactory::documentLoader(['type' => 'directory'])->load('/path/to/docs'));
+
+// ③ 接到 AI 门面，一行出答案
+$ai = AI::make([
+    'providers' => ['deepseek' => getenv('DEEPSEEK_API_KEY')],
+    'model' => 'deepseek-chat',
+    'knowledge_base' => $kb,                  // 或传与 ① 相同的配置数组
+]);
+
+echo $ai->askWithContext('怎么退货？');        // 检索 → 拼 Prompt → 生成
+print_r($ai->answerWithContext('怎么退货？')); // ['answer' => ..., 'sources' => [...]] 带出处
+```
+
+要点：
+
+- **加载器**（text / markdown / html / directory）按标题层级切分 Markdown，每段带 `heading_path` 祖先链，回答可以直接引用出处；见 [docs/rag/document-loaders.md](./rag/document-loaders.md)。
+- **向量库**：内存实现开箱即用；生产或跨进程共享换 Milvus（自动建 collection），见 [docs/rag/milvus-deployment.md](./rag/milvus-deployment.md)。
+- **缓存叠加**：检索结果外面套 `RelayFactory::cachedRetriever()`（精确缓存）或 `semanticRetriever()`（语义缓存），重复提问不再打 embedding 和向量库，见 [docs/rag/retrieval-cache.md](./rag/retrieval-cache.md) 与 [docs/rag/semantic-cache.md](./rag/semantic-cache.md)。
+
 ## 生产级配置
 
 上生产时，把这几件事配齐（全部可用数组配置）：
@@ -225,10 +269,11 @@ $relay = RelayFactory::fromArray([
 ## 框架集成
 
 - **Laravel（7.x–11.x）**：ServiceProvider + Facade，`config/relay.php` 数组配置，自动发现开箱即用。
+- **Hyperf（2.2 / 3.x）**：`ConfigProvider` 自动发现（composer require 即生效），`Relay` / `AI` 可直接注入；发布 `config/autoload/relay.php` 填 key 即可，见 [docs/frameworks.md](./frameworks.md)。
 - **Symfony（5.4 / 6 / 7）**：Bundle + Extension，`config/packages/relay.yaml`。
 - **ThinkPHP（6.x / 8.x）**：内置 `think\Log` 适配器，PHP 7.4 环境开箱即用。
 
-README 中英两份都有对应章节的完整代码。
+四个框架接入方式与代码见 [docs/frameworks.md](./frameworks.md)。
 
 ## 常见问题排查
 
@@ -241,6 +286,9 @@ README 中英两份都有对应章节的完整代码。
 | 429 风暴 | 未使用 exponential+jitter | 配 `'retry_strategy' => 'exponential'`；429 的 Retry-After 已自动生效 |
 | 长对话 400（context length） | 历史超窗口 | `MessageWindow::fitTokens()` 裁剪后再发 |
 | 流式中途断掉 | 首块后 provider 锁定 | 上游断流属正常；对断流敏感的场景在应用侧做续写或重发 |
+| RAG 检索全部落空 / 命中分数恒为 0 | embedding 维度与 `vector_store.dimension` 不一致 | 换 embedding 模型后 drop 旧 collection 让 relay 自动重建；常见维度 bge-m3=1024、`text-embedding-3-small`=1536 |
+| Milvus 认证失败 | `token` 多写了 `Bearer ` 前缀 | Milvus 只认裸值 `user:password`，去掉前缀 |
+| 回答被无关内容污染 | `min_score` / `threshold` 过低 | 知识库调高 `min_score`（建议 0.3 起）；语义缓存调 `threshold` |
 
 ## 明确的边界
 
