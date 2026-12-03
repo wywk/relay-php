@@ -87,6 +87,21 @@ $response = $ai->relay()->chat($ai->chainNames(), $ai->request('Hi'));
 optional `model` key. Protocol differences (`x-api-key` auth, top-level system
 prompt, content blocks, SSE events) are mapped away at the provider layer.
 
+**Preset cheat sheet** (names usable in `preset()` / `chain()`, aliases included):
+
+| Preset | Built-in base_uri | Default model |
+| --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| `qwen` (alias `dashscope`) | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| `kimi` (alias `moonshot`) | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| `zhipu` (alias `glm`) | `https://open.bigmodel.cn/api/paas/v4` | `glm-4` |
+| `siliconflow` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2.5-7B-Instruct` |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `claude` (alias `anthropic`) | `https://api.anthropic.com/v1` | `claude-3-5-sonnet-latest` |
+| `ollama` (local) | `http://127.0.0.1:11434/v1` | `qwen2.5` |
+
+Override the model with `preset($name, $key, $model)` or `make(['model' => ...])`.
+
 Framework-specific zero-boilerplate setup (Laravel / Hyperf / ThinkPHP / Symfony /
 plain PHP): [docs/frameworks.md](./docs/frameworks.md)（中文）.
 Full install → production path: [docs/getting-started.md](./docs/getting-started.md)（中文）;
@@ -111,6 +126,62 @@ foreach ($relay->stream(
 ```
 
 Retry semantics differ slightly from `chat()`: failures **before the first chunk** are retried and fall through; once output has started, the provider is locked — a mid-stream failure surfaces to the caller instead of replaying already-emitted content.
+
+## Common recipes
+
+**Multi-turn chatbot** (history + auto-trimming; full version in [chat-session.php](./examples/chat-session.php)):
+
+```php
+use Relay\Conversation;
+use Relay\Context\MessageWindow;
+
+$conv = Conversation::create('You are a concise assistant');
+$conv->user($userMessage);
+$trimmed = MessageWindow::fitTokens($conv->toMessages(), 4000); // drops oldest turns over budget
+// ... after the request: $conv->assistant($answer); keeps memory intact
+```
+
+**Streaming to the browser** (SSE endpoint; full version in [sse-endpoint.php](./examples/sse-endpoint.php), runs on `php -S`):
+
+```php
+header('Content-Type: text/event-stream');
+header('X-Accel-Buffering: no');            // disable buffering behind Nginx
+foreach ($ai->askStream($question) as $chunk) {
+    echo "data: ".json_encode(['delta' => $chunk])."\n\n";
+    flush();                                 // push chunk by chunk
+    if (connection_aborted()) break;         // stop the upstream when the client leaves
+}
+```
+
+**Cost accounting** (token collection + price conversion; full version in [usage-cost.php](./examples/usage-cost.php)):
+
+```php
+$u = $response->usage;                       // chat / batch responses all carry it
+// Streaming: usage rides the last delta — stream() / askStream() normalize this
+// Accumulate at [input, output] prices (per 1M tokens) for a bill; see usage-cost.php
+```
+
+**Knowledge base in one line** (configurable setup in [docs/rag/knowledge-base.md](./docs/rag/knowledge-base.md)):
+
+```php
+$ai = AI::make(['providers' => [...], 'knowledge_base' => [...]]);
+echo $ai->askWithContext('What is the return policy?');        // answer only
+$r = $ai->answerWithContext('What is the return policy?');     // answer + cited sources
+```
+
+**Caching stack**: the retrieval cache absorbs duplicate queries (`RelayFactory::cachedRetriever()`), the semantic cache absorbs paraphrases (`RelayFactory::semanticRetriever()`); both stack on the knowledge base unchanged — config in [docs/rag/semantic-cache.md](./docs/rag/semantic-cache.md).
+
+**Tool calling**: protocol-neutral `Tool` / `ToolCall` DTOs, both protocols supported; complete loop in [docs/function-calling.md](./docs/function-calling.md) and [tools.php](./examples/tools.php).
+
+## Production checklist
+
+- **Timeouts**: set `timeout` / `read_timeout` separately; raise `read_timeout` for streaming (see `streaming.php`)
+- **Circuit breaker**: enable in production — `failure_threshold > 0` (e.g. 5) + `reset_timeout_ms`, so a dead upstream doesn't burn retries on every request
+- **Monitoring**: hook `onRetry` / `onFallback` into alerting; the PSR-3 `relay.chat.retry` event is queryable as-is
+- **Redaction**: user input may contain phone numbers / secrets — add `RedactionMiddleware` (see `middleware.php`)
+- **Cost**: record `usage` + keep the price table in config (template in [usage-cost.php](./examples/usage-cost.php)); remember retries are billed too — log them via `onRetry`
+- **Multi-worker / multi-host**: back the retrieval and semantic caches with Redis / Milvus, never the in-process `array` store
+- **Dimension consistency**: when switching embedding models, update `dimension` and drop the old collection so relay rebuilds it
 
 ## Features
 
@@ -165,7 +236,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 14 scripts covering every major feature
+- [Runnable examples](./examples/) — 20 scripts covering every major feature
 
 ## Development
 
@@ -183,6 +254,9 @@ the environment; `context-trimming.php` is fully offline:
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
 | `basic.php` | Minimal chat with retry + fallback chain |
 | `streaming.php` | SSE streaming deltas |
+| `chat-session.php` | Multi-turn chat: Conversation history + MessageWindow trimming + streaming replies |
+| `sse-endpoint.php` | Push model streaming to the browser (SSE endpoint, runs on `php -S`) |
+| `usage-cost.php` | Token collection across chat / stream / batch + cost-converted bill |
 | `tools.php` | Function calling loop |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |

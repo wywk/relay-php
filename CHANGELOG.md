@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.10.2] - 2026-12-03
+
+### Added
+
+- `examples/chat-session.php`: multi-turn CLI chatbot — `Conversation` history,
+  `MessageWindow::fitTokens` budget trimming, streaming replies with per-turn
+  token accounting.
+- `examples/sse-endpoint.php`: minimal SSE endpoint (`php -S` ready) pushing
+  model streaming to the browser — correct headers, output-buffer flush,
+  client-abort detection, error-as-event pattern, production notes on proxy
+  buffering and worker occupancy.
+- `examples/usage-cost.php`: token usage collection across chat / stream /
+  batch + a cost bill from a configurable price table.
+- README (zh + en): preset cheat-sheet table (8 presets + aliases + default
+  models), "Common recipes" section (multi-turn / SSE / cost / RAG / caches /
+  tools), and a production checklist.
+
+### Changed
+
+- README example counts fixed (was stale at 14/16) and the three new examples
+  added to the tables.
+
 ## [1.10.1] - 2026-12-03
 
 ### Added

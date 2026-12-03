@@ -83,6 +83,21 @@ $response = $ai->relay()->chat($ai->chainNames(), $ai->request('再说一句'));
 `AI::make($config)` 接受和 `RelayFactory::fromArray()` 一样的数组，只多一个可选的 `model` 键。
 协议差异（`x-api-key` 认证、顶层 system、content blocks、SSE 事件）由 provider 层映射掉。
 
+**预设速查表**（`preset()` / `chain()` 直接用名字，别名也可用）：
+
+| 预设名 | 内置 base_uri | 默认模型 |
+| --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| `qwen`（别名 `dashscope`） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| `kimi`（别名 `moonshot`） | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| `zhipu`（别名 `glm`） | `https://open.bigmodel.cn/api/paas/v4` | `glm-4` |
+| `siliconflow` | `https://api.siliconflow.cn/v1` | `Qwen/Qwen2.5-7B-Instruct` |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `claude`（别名 `anthropic`） | `https://api.anthropic.com/v1` | `claude-3-5-sonnet-latest` |
+| `ollama`（本地） | `http://127.0.0.1:11434/v1` | `qwen2.5` |
+
+模型名用 `preset($name, $key, $model)` 或 `make(['model' => ...])` 覆盖。
+
 各框架零样板接入（Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP）：[docs/frameworks.md](./docs/frameworks.md)。
 从安装到生产的完整路径见 [docs/getting-started.md](./docs/getting-started.md)，全部配置键见 [docs/configuration.md](./docs/configuration.md)。
 
@@ -105,6 +120,62 @@ foreach ($relay->stream(
 ```
 
 重试语义与 `chat()` 略有不同：**拿到首个增量块之前**失败会重试、降级；一旦开始输出就锁定 provider——流中途断掉会把异常抛给调用方，绝不重放已输出的内容。
+
+## 常用场景速查
+
+**多轮对话机器人**（记历史 + 自动裁剪，完整版 [chat-session.php](./examples/chat-session.php)）：
+
+```php
+use Relay\Conversation;
+use Relay\Context\MessageWindow;
+
+$conv = Conversation::create('你是简洁的中文助手');
+$conv->user($userMessage);
+$trimmed = MessageWindow::fitTokens($conv->toMessages(), 4000); // 超预算自动丢旧轮次
+// ... 发起请求后：$conv->assistant($answer); 写回历史
+```
+
+**把流式输出推给浏览器**（SSE 端点，完整版 [sse-endpoint.php](./examples/sse-endpoint.php)，`php -S` 即可起）：
+
+```php
+header('Content-Type: text/event-stream');
+header('X-Accel-Buffering: no');            // Nginx 反代时禁用缓冲
+foreach ($ai->askStream($question) as $chunk) {
+    echo "data: ".json_encode(['delta' => $chunk])."\n\n";
+    flush();                                 // 逐块直吐
+    if (connection_aborted()) break;         // 客户端断开即停止上游
+}
+```
+
+**成本核算**（tokens 采集 + 单价换算，完整版 [usage-cost.php](./examples/usage-cost.php)）：
+
+```php
+$u = $response->usage;                       // chat / batch 每项响应都带
+// 流式：usage 在最后一个 delta 上，stream() / askStream() 已统一处理
+// 按 [输入, 输出] 单价（元/1M tokens）累加即可出账单，示例见 usage-cost.php
+```
+
+**知识库问答一行版**（配置化构建见 [docs/rag/knowledge-base.md](./docs/rag/knowledge-base.md)）：
+
+```php
+$ai = AI::make(['providers' => [...], 'knowledge_base' => [...]]);
+echo $ai->askWithContext('几天内可以退货？');              // 只要答案
+$r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 引用来源
+```
+
+**缓存栈**：检索缓存挡重复查询（`RelayFactory::cachedRetriever()`），语义缓存挡相似问法（`RelayFactory::semanticRetriever()`），叠在知识库上零改动，配置见 [docs/rag/semantic-cache.md](./docs/rag/semantic-cache.md)。
+
+**工具调用**：`Tool` / `ToolCall` 协议中立 DTO，双协议支持，完整闭环见 [docs/function-calling.md](./docs/function-calling.md) 和 [tools.php](./examples/tools.php)。
+
+## 生产上线清单
+
+- **超时**：`timeout` / `read_timeout` 分开设，流式调大 `read_timeout`（示例见 `streaming.php`）
+- **熔断**：生产必开——`failure_threshold > 0`（如 5）+ `reset_timeout_ms`，避免上游宕机时每请求白等重试耗尽
+- **监控告警**：`onRetry` / `onFallback` 钩子接告警；PSR-3 日志的 `relay.chat.retry` 事件直接可查
+- **脱敏**：用户输入里可能有手机号/密钥，上 `RedactionMiddleware`（示例见 `middleware.php`）
+- **成本**：`usage` 记账 + 单价表进配置中心（模板见 [usage-cost.php](./examples/usage-cost.php)）；`onRetry` 记住重试也计费
+- **多 worker / 多机**：检索缓存与语义缓存的存储用 Redis / Milvus 共享，不要用进程内 `array`
+- **维度一致性**：换 embedding 模型时 `dimension` 必须同步改，并 drop 旧 collection 让 relay 重建
 
 ## 特性
 
@@ -157,7 +228,7 @@ foreach ($relay->stream(
 
 **其他**
 
-- [可运行示例](./examples/) — 16 个覆盖全部主要功能的示例脚本
+- [可运行示例](./examples/) — 20 个覆盖全部主要功能的示例脚本
 
 ## 开发
 
@@ -174,6 +245,9 @@ composer test
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |
+| `chat-session.php` | 多轮对话：Conversation 记历史 + MessageWindow 裁剪 + 流式回复 |
+| `sse-endpoint.php` | 把模型流式输出推给浏览器（SSE 端点，`php -S` 可跑） |
+| `usage-cost.php` | 三种调用形态的 token 采集 + 成本换算账单 |
 | `tools.php` | Function calling 完整闭环 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
