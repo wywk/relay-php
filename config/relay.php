@@ -25,10 +25,14 @@ return [
         // ],
     ],
 
-    // Explicit chain; defaults to the provider order above.
-    'chain' => ['deepseek', 'qwen'],
+// Explicit chain; defaults to the provider order above.
+'chain' => ['deepseek', 'qwen'],
 
-    // Retries per provider. retry_delay_ms is the fixed delay, and also the
+// Default model for the AI facade (Relay\AI::ask / askStream / askJson / askBatch).
+// Override it per call with the $model argument; see docs/frameworks.md.
+'model' => 'deepseek-chat',
+
+// Retries per provider. retry_delay_ms is the fixed delay, and also the
     // base when an exponential strategy is selected.
     'max_retries' => 2,
     'retry_delay_ms' => 300,
@@ -71,7 +75,7 @@ return [
 
     // Retrieval cache (RAG): normalize queries and cache retrieval results
     // so repeated / near-duplicate questions never hit the search backend.
-    // Built with RelayFactory::cachedRetriever(); see docs/retrieval-cache.md.
+    // Built with RelayFactory::cachedRetriever(); see docs/rag/retrieval-cache.md.
     // On Laravel, "store" is a Laravel cache store name (e.g. 'redis', or
     // null for the app default) — the bridge wraps it in LaravelCacheStore
     // automatically and app('relay.retrieval_cache') is ready to use.
@@ -83,7 +87,7 @@ return [
     //                               // hyperf / thinkphp / psr16，或 CacheStore 实例，
     //                               // 或 ['type' => 'redis', 'host' => ...] 配置数组。
     //                               // Laravel 直填缓存 store 名（如 'redis'）。
-    //                               // 详见 docs/cache-integrations.md
+    //                               // 详见 docs/rag/cache-integrations.md
     //     'index' => 'default',      // namespace, part of the cache key
     //     'ttl' => 300,
     //     'cache_empty' => false,    // cache empty result sets
@@ -96,7 +100,7 @@ return [
     // ],
 
     // Embeddings (semantic cache / vector retrieval): any OpenAI-compatible
-    // /embeddings endpoint. Built with RelayFactory::embedder(); see docs/embeddings.md.
+    // /embeddings endpoint. Built with RelayFactory::embedder(); see docs/rag/embeddings.md.
     // DeepSeek has NO embeddings endpoint — use e.g. SiliconFlow / Zhipu / DashScope.
     // 'embedder' => [
     //     'name' => 'siliconflow',
@@ -105,5 +109,60 @@ return [
     //     'model' => 'BAAI/bge-m3',
     //     // 'dimensions' => 1024,   // optional, model-dependent
     //     // 'timeout' => 30,
+    // ],
+
+    // Semantic cache: embed the query, find the nearest cached query in a
+    // vector store, reuse its retrieval results above a similarity threshold.
+    // Built with RelayFactory::semanticRetriever(); see docs/rag/semantic-cache.md.
+    // 'semantic_cache' => [
+    //     'inner' => function (string $query, array $options): array {
+    //         return $knowledgeBase->search($query, $options);
+    //     },
+    //     'embedder' => [                    // or an EmbeddingProvider instance
+    //         'name' => 'siliconflow',
+    //         'api_key' => 'sk-...',
+    //         'base_uri' => 'https://api.siliconflow.cn/v1',
+    //         'model' => 'BAAI/bge-m3',
+    //     ],
+    //     'vector_store' => [                // or 'memory' (in-process, zero deps)
+    //         'type' => 'milvus',
+    //         'base_uri' => 'http://127.0.0.1:19530',
+    //         'token' => '',                 // Authorization header (no Bearer prefix)
+    //         'collection' => 'relay_semantic_cache',
+    //         'dimension' => 1024,           // must match the embedding model
+    //         'metric_type' => 'COSINE',
+    //         // 'score_mode' => 'cosine',   // cosine | ip | identity
+    //         // 'auto_create' => true,      // auto-create + load the collection
+    //     ],
+    //     'threshold' => 0.92,               // similarity gate, 0..1
+    //     'top_k' => 1,
+    //     'ttl' => 300,                      // 0 = no expiry
+    //     // 'on_semantic_hit'  => function (string $index, string $id, float $score, string $query, array $results) {},
+    //     // 'on_semantic_miss' => function (string $index, string $query, array $options) {},
+    //     // 'on_semantic_error'=> function (\Throwable $e) {},
+    // ],
+
+    // Knowledge base: documents -> chunks -> vectors -> grounded answers.
+    // Built with RelayFactory::knowledgeBase(); see docs/rag/knowledge-base.md.
+    // When set, AI::askWithContext() / answerWithContext() work out of the box.
+    // 'knowledge_base' => [
+    //     'embedder' => [                    // same shape as 'embedder' above
+    //         'name' => 'siliconflow',
+    //         'api_key' => 'sk-...',
+    //         'base_uri' => 'https://api.siliconflow.cn/v1',
+    //         'model' => 'BAAI/bge-m3',
+    //     ],
+    //     'vector_store' => [                // or 'memory' (in-process, zero deps)
+    //         'type' => 'milvus',
+    //         'base_uri' => 'http://127.0.0.1:19530',
+    //         'token' => '',
+    //         'collection' => 'my_knowledge',
+    //         'dimension' => 1024,
+    //         'auto_create' => true,
+    //     ],
+    //     'splitter' => ['type' => 'character', 'chunk_size' => 800, 'chunk_overlap' => 100],
+    //     'index' => 'faq',                  // namespace when sharing one vector store
+    //     'top_k' => 5,
+    //     'min_score' => 0.01,               // filters out unrelated (orthogonal) hits
     // ],
 ];

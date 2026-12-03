@@ -9,9 +9,11 @@ use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\Middleware;
+use Relay\Contracts\VectorStore as VectorStoreContract;
 use Relay\Contracts\Provider as ProviderContract;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\Contracts\RetryStrategy;
+use Relay\Contracts\TextSplitter;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
 use Relay\Middleware\CallbackMiddleware;
@@ -21,8 +23,12 @@ use Relay\Providers\OpenAICompatibleEmbedder;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
+use Relay\Retrieval\CharacterTextSplitter;
 use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\InMemoryVectorStore;
+use Relay\Retrieval\MilvusVectorStore;
 use Relay\Retrieval\QueryNormalizer;
+use Relay\Retrieval\SemanticCachedRetriever;
 use Relay\Retry\ExponentialRetryStrategy;
 use Relay\Retry\LinearRetryStrategy;
 
@@ -283,6 +289,167 @@ final class RelayFactory
             $config['model'],
             $client,
             isset($config['dimensions']) ? (int) $config['dimensions'] : null
+        );
+    }
+
+    /**
+     * Build a SemanticCachedRetriever from a plain array config. Config shape:
+     * [
+     *     'inner'     => Retriever | callable(string $query, array $options): array,  (required)
+     *     'embedder'  => EmbeddingProvider | config array for embedder(),  (required)
+     *     'vector_store' => VectorStore | 'memory'
+     *                       | ['type' => 'milvus', 'base_uri' => ..., 'token' => ...,
+     *                          'collection' => ..., 'dimension' => 1024, ...],
+     *                       // defaults to in-memory InMemoryVectorStore
+     *     'index'     => 'default',      // namespace for stats / hooks
+     *     'threshold' => 0.92,           // cosine similarity gate (0..1)
+     *     'top_k'     => 1,
+     *     'ttl'       => 300,            // seconds, 0 = no expiry
+     *     'cache_empty' => false,
+     *     'on_semantic_hit'  => ?callable(string $index, string $id, float $score, string $query, array $results),
+     *     'on_semantic_miss' => ?callable(string $index, string $query, array $options),
+     *     'on_semantic_error'=> ?callable(\Throwable $e),
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function semanticRetriever(array $config): SemanticCachedRetriever
+    {
+        if (isset($config['inner']) && $config['inner'] instanceof RetrieverContract) {
+            $inner = $config['inner'];
+        } elseif (isset($config['inner']) && is_callable($config['inner'])) {
+            $inner = new ClosureRetriever($config['inner']);
+        } else {
+            throw new RelayException(
+                'Relay config error: semantic_retriever requires "inner" (a Retriever or a callable).'
+            );
+        }
+
+        $embedderSpec = $config['embedder'] ?? null;
+        if ($embedderSpec instanceof EmbeddingProvider) {
+            $embedder = $embedderSpec;
+        } elseif (is_array($embedderSpec)) {
+            $embedder = self::embedder($embedderSpec);
+        } else {
+            throw new RelayException(
+                'Relay config error: semantic_retriever requires "embedder" (an EmbeddingProvider or a config array).'
+            );
+        }
+
+        $store = self::buildVectorStore($config['vector_store'] ?? null);
+
+        return new SemanticCachedRetriever($inner, $embedder, $store, $config);
+    }
+
+    /**
+     * Build a KnowledgeBase: documents → chunks → vectors → search.
+     * Config shape:
+     * [
+     *     'embedder'      => EmbeddingProvider | config array for embedder(),  (required)
+     *     'vector_store'  => VectorStore | 'memory'
+     *                        | ['type' => 'milvus', ...],   // defaults to in-memory
+     *     'splitter'      => TextSplitter
+     *                        | ['type' => 'character', 'chunk_size' => 800,
+     *                           'chunk_overlap' => 100],
+     *     'index'         => 'default',   // namespace when sharing one store
+     *     'top_k'         => 5,
+     *     'min_score'     => 0.01,         // minimum cosine similarity
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function knowledgeBase(array $config): KnowledgeBase
+    {
+        $embedderSpec = $config['embedder'] ?? null;
+        if ($embedderSpec instanceof EmbeddingProvider) {
+            $embedder = $embedderSpec;
+        } elseif (is_array($embedderSpec)) {
+            $embedder = self::embedder($embedderSpec);
+        } else {
+            throw new RelayException(
+                'Relay config error: knowledge_base requires "embedder" (an EmbeddingProvider or a config array).'
+            );
+        }
+
+        return new KnowledgeBase(
+            $embedder,
+            self::buildVectorStore($config['vector_store'] ?? null),
+            self::buildSplitter($config['splitter'] ?? null),
+            isset($config['index']) ? (string) $config['index'] : 'default',
+            isset($config['top_k']) ? (int) $config['top_k'] : 5,
+            isset($config['min_score']) ? (float) $config['min_score'] : 0.01
+        );
+    }
+
+    /**
+     * @param mixed $spec
+     */
+    private static function buildSplitter($spec): TextSplitter
+    {
+        if ($spec instanceof TextSplitter) {
+            return $spec;
+        }
+
+        if ($spec === null) {
+            return new CharacterTextSplitter();
+        }
+
+        if (is_array($spec)) {
+            $type = isset($spec['type']) ? strtolower((string) $spec['type']) : 'character';
+            if ($type === 'character' || $type === 'chars') {
+                return new CharacterTextSplitter(
+                    isset($spec['chunk_size']) ? (int) $spec['chunk_size'] : 800,
+                    isset($spec['chunk_overlap']) ? (int) $spec['chunk_overlap'] : 100
+                );
+            }
+
+            throw new RelayException(sprintf(
+                'Relay config error: unknown splitter type "%s" (expected "character").',
+                $type
+            ));
+        }
+
+        throw new RelayException(
+            'Relay config error: splitter must be a TextSplitter, null or a config array.'
+        );
+    }
+
+    /**
+     * @param mixed $spec
+     */
+    private static function buildVectorStore($spec): VectorStoreContract
+    {
+        if ($spec instanceof VectorStoreContract) {
+            return $spec;
+        }
+
+        if ($spec === null || $spec === 'memory' || $spec === 'array') {
+            return new InMemoryVectorStore();
+        }
+
+        if (is_array($spec)) {
+            $type = isset($spec['type']) ? strtolower((string) $spec['type']) : 'milvus';
+            if ($type === 'milvus') {
+                return new MilvusVectorStore($spec);
+            }
+            if ($type === 'memory' || $type === 'array') {
+                return new InMemoryVectorStore();
+            }
+
+            throw new RelayException(sprintf(
+                'Relay config error: unknown vector_store type "%s" (expected "milvus" or "memory").',
+                $type
+            ));
+        }
+
+        if (is_string($spec) && strtolower($spec) === 'milvus') {
+            throw new RelayException(
+                'Relay config error: vector_store "milvus" requires a config array with base_uri / token / collection / dimension.'
+            );
+        }
+
+        throw new RelayException(
+            'Relay config error: vector_store must be a VectorStore, "memory", or a config array.'
         );
     }
 

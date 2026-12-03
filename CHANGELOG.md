@@ -5,6 +5,73 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.10.0] - 2026-12-03
+
+### Added
+
+- `AI`: batteries-included framework facade. Built-in presets (deepseek / qwen /
+  kimi / zhipu / siliconflow / openai / claude / ollama, plus aliases), fallback
+  chains from named presets, and `ask()` / `askStream()` / `askJson()` /
+  `askBatch()` helpers that remember the default chain and model. `AI::relay()`
+  is the escape hatch to the full low-level gateway — nothing is hidden.
+- Hyperf auto-discovery: `Integrations/Hyperf/ConfigProvider`,
+  `RelayFactoryBridge`, `AIFactory`, `ConfigReader`, wired via
+  `extra.hyperf.config`. `composer require` + publish config is now enough;
+  inject `Relay\Relay` or `Relay\AI` directly.
+- Laravel: `app(AI::class)` / `app('relay.ai')` / `AIFacade` binding.
+  Symfony: `Relay\AI` service (alias `relay.ai`) plus a `model` config key.
+- RAG knowledge base (the missing first half of the pipeline): `DTO/Document`,
+  `Contracts/TextSplitter`, `Retrieval/CharacterTextSplitter` (UTF-8 safe,
+  sentence-aware, overlapping), `Retrieval/VectorRetriever`, `KnowledgeBase`
+  (`ingest` / `ingestText` / `search` / `retriever`) and
+  `RelayFactory::knowledgeBase()`. `AI::askWithContext()` /
+  `answerWithContext()` / `askWithRetriever()` close the documents → grounded
+  answer loop in one line; the existing retrieval and semantic caches stack on
+  top of the retriever unchanged.
+- `docs/frameworks.md`: one-page setup matrix for Laravel / Hyperf / ThinkPHP /
+  Symfony / plain PHP, preset cheat sheet, and troubleshooting table.
+- `docs/rag/knowledge-base.md` and `examples/knowledge-base.php`: end-to-end
+  guide and a fully offline runnable RAG demo.
+- `examples/quickstart.php`: runnable three-line hello world + facade tour.
+- Tests: 24 new cases (AI facade 11, Hyperf bridges 3, knowledge base 10),
+  PHP 7.4 + 8.2 green.
+
+### Changed
+
+- Documentation restructured around "install → use": READMEs trimmed to ~170
+  lines with the `AI` three-line quick start, RAG guides grouped under
+  `docs/rag/`, `error-handling.md` + `retry-strategy.md` merged into
+  `docs/reliability.md`.
+- `config/relay.php`: added the `model` key used as the facade default.
+- Fixed the streaming sample in `docs/getting-started.md` (`$delta->content`,
+  not `$delta->text`) and removed the outdated "no embeddings" boundary note.
+
+## [1.9.0] - 2026-12-03
+
+### Added
+
+- `Contracts/VectorStore`: vector storage contract (`upsert` / `search` /
+  `delete` / `clear`), similarity-normalized so any backend plugs in.
+- `Retrieval/InMemoryVectorStore`: dependency-free brute-force cosine store
+  for offline tests / single-process use.
+- `Retrieval/MilvusVectorStore`: Milvus REST API v2 backend (no PHP SDK needed).
+  Auto-creates and loads the collection, stores payloads as JSON in a scalar
+  field, detects Milvus business errors in 200 responses, bare-token auth,
+  COSINE distance → similarity conversion (configurable `score_mode`).
+- `Retrieval/SemanticCachedRetriever`: embed → nearest-neighbor search → reuse
+  cached results above a configurable similarity threshold (`threshold`,
+  default 0.92). Options-fingerprint isolation, TTL expiry, hit/miss/error
+  stats, hooks, and graceful degradation when embedding or the vector store
+  fails (falls through to the inner Retriever).
+- `RelayFactory::semanticRetriever()` config builder + `config/relay.php` template.
+- `docs/rag/semantic-cache.md`, `examples/semantic-cache.php` (offline: 4 queries,
+  2 upstream calls).
+- `docs/rag/milvus-deployment.md`: end-to-end Milvus deployment guide — REST v2
+  (port 19530) vs gRPC, Docker Compose / Helm / Zilliz Cloud, curl health
+  checks, auth (`user:password`, no Bearer), collection schema and embedding
+  dimensions, troubleshooting table.
+- Tests: 201 cases / 552 assertions, PHP 7.4 + 8.2 green.
+
 ## [1.8.0] - 2026-12-03
 
 ### Added

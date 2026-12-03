@@ -1,0 +1,511 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay;
+
+use Relay\Contracts\Retriever as RetrieverContract;
+use Relay\DTO\BatchResult;
+use Relay\DTO\ChatRequest;
+use Relay\DTO\ChatResponse;
+use Relay\Exceptions\RelayException;
+use Relay\KnowledgeBase;
+
+/**
+ * Batteries-included entry point for people who want to use Relay as a
+ * framework rather than assemble providers by hand.
+ *
+ * The low-level Relay gateway is still available via {@see self::relay()} —
+ * AI never hides the DTOs, it only removes the boilerplate of declaring a
+ * provider chain, repeating the default model and building ChatRequest
+ * objects for every single call.
+ *
+ * Three-line hello world:
+ *
+ *   $ai = AI::preset('deepseek', getenv('DEEPSEEK_API_KEY'));
+ *   echo $ai->ask('你好');
+ *
+ * Multi-provider fallback from named presets:
+ *
+ *   $ai = AI::chain(['deepseek' => $key1, 'qwen' => $key2]);
+ *   echo $ai->ask('用三句话介绍 PHP');
+ *
+ * Or fully custom config (same keys as RelayFactory::fromArray(), plus an
+ * optional 'model' key used as the default by ask*() methods):
+ *
+ *   $ai = AI::make(['providers' => [...], 'model' => 'deepseek-chat']);
+ */
+final class AI
+{
+    /**
+     * Built-in provider presets. Each entry declares the base URI and a
+     * sensible default model. Both can be overridden per call.
+     *
+     * @var array<string, array<string, string>>
+     */
+    private const PRESETS = [
+        'deepseek' => [
+            'base_uri' => 'https://api.deepseek.com/v1',
+            'model' => 'deepseek-chat',
+        ],
+        'qwen' => [
+            'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            'model' => 'qwen-plus',
+        ],
+        'kimi' => [
+            'base_uri' => 'https://api.moonshot.cn/v1',
+            'model' => 'moonshot-v1-8k',
+        ],
+        'zhipu' => [
+            'base_uri' => 'https://open.bigmodel.cn/api/paas/v4',
+            'model' => 'glm-4',
+        ],
+        'siliconflow' => [
+            'base_uri' => 'https://api.siliconflow.cn/v1',
+            'model' => 'Qwen/Qwen2.5-7B-Instruct',
+        ],
+        'openai' => [
+            'base_uri' => 'https://api.openai.com/v1',
+            'model' => 'gpt-4o-mini',
+        ],
+        'claude' => [
+            'type' => 'anthropic',
+            'base_uri' => 'https://api.anthropic.com/v1',
+            'model' => 'claude-3-5-sonnet-latest',
+        ],
+        'ollama' => [
+            'base_uri' => 'http://127.0.0.1:11434/v1',
+            'model' => 'qwen2.5',
+        ],
+    ];
+
+    /** @var array<string, string> alias => canonical preset name */
+    private const ALIASES = [
+        'moonshot' => 'kimi',
+        'dashscope' => 'qwen',
+        'anthropic' => 'claude',
+        'glm' => 'zhipu',
+    ];
+
+    /** @var Relay */
+    private Relay $relay;
+
+    /** @var list<string> provider names, in fallback order */
+    private array $chain;
+
+    /** @var string|null model used when no explicit model is passed */
+    private ?string $model;
+
+    /** @var KnowledgeBase|null optional retrieval source for askWithContext() */
+    private ?KnowledgeBase $knowledgeBase;
+
+    /**
+     * @param list<string> $chain
+     */
+    public function __construct(
+        Relay $relay,
+        array $chain,
+        ?string $model = null,
+        ?KnowledgeBase $knowledgeBase = null
+    ) {
+        if ($chain === []) {
+            throw new RelayException('AI requires a non-empty provider chain.');
+        }
+
+        $this->relay = $relay;
+        $this->chain = array_values($chain);
+        $this->model = $model;
+        $this->knowledgeBase = $knowledgeBase;
+    }
+
+    /**
+     * Build from the same plain-array config as RelayFactory::fromArray(),
+     * with one extra optional key: 'model' (default model for ask*()).
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function make(array $config, ?string $model = null): self
+    {
+        $relay = RelayFactory::fromArray($config);
+        $chain = RelayFactory::defaultChain($config);
+        $defaultModel = $model ?? (isset($config['model']) && is_string($config['model'])
+            ? $config['model']
+            : null);
+
+        $knowledgeBase = null;
+        if (isset($config['knowledge_base'])) {
+            $spec = $config['knowledge_base'];
+            if ($spec instanceof KnowledgeBase) {
+                $knowledgeBase = $spec;
+            } elseif (is_array($spec)) {
+                $knowledgeBase = RelayFactory::knowledgeBase($spec);
+            }
+        }
+
+        return new self($relay, $chain, $defaultModel, $knowledgeBase);
+    }
+
+    /**
+     * One-line setup for a single known provider:
+     *
+     *   $ai = AI::preset('deepseek', getenv('DEEPSEEK_API_KEY'));
+     *   $ai = AI::preset('deepseek', $key, 'deepseek-reasoner'); // custom model
+     *
+     * Extra options are forwarded to RelayFactory::fromArray() (max_retries,
+     * failure_threshold, retry_strategy, logger, middleware, hooks, ...).
+     * A 'client' option is attached to the provider — handy for custom HTTP
+     * clients or offline tests with a Guzzle MockHandler.
+     *
+     * @param array<string, mixed> $options
+     */
+    public static function preset(string $name, string $apiKey, ?string $model = null, array $options = []): self
+    {
+        list($key, $definition) = self::resolvePreset($name);
+
+        $provider = [
+            'name' => $key,
+            'type' => isset($definition['type']) ? $definition['type'] : 'openai',
+            'api_key' => $apiKey,
+            'base_uri' => $definition['base_uri'],
+        ];
+        if (isset($options['client'])) {
+            $provider['client'] = $options['client'];
+            unset($options['client']);
+        }
+
+        $config = $options;
+        $config['providers'] = [$provider];
+
+        return self::make($config, $model ?? $definition['model']);
+    }
+
+    /**
+     * Build a fallback chain from named presets:
+     *
+     *   AI::chain(['deepseek' => $key1, 'qwen' => $key2]);
+     *
+     * Values may also be full provider config arrays, which are passed
+     * through unchanged — useful for a provider not covered by a preset:
+     *
+     *   AI::chain([
+     *       'my-gateway' => ['name' => 'my-gateway', 'api_key' => $k, 'base_uri' => $url],
+     *       'deepseek'   => $key,
+     *   ]);
+     *
+     * @param array<array-key, mixed> $providers
+     * @param array<string, mixed> $options
+     */
+    public static function chain(array $providers, ?string $model = null, array $options = []): self
+    {
+        if ($providers === []) {
+            throw new RelayException('AI::chain() requires at least one provider.');
+        }
+
+        $items = [];
+        $canonicalNames = [];
+        $defaultModel = $model;
+
+        foreach ($providers as $name => $value) {
+            // A full provider config array: use it verbatim.
+            if (is_array($value)) {
+                $items[] = $value;
+                $canonicalNames[] = isset($value['name']) && is_string($value['name'])
+                    ? $value['name']
+                    : 'provider'.count($items);
+                continue;
+            }
+
+            if (! is_string($name)) {
+                throw new RelayException(
+                    'AI::chain() expects preset names as keys, e.g. ["deepseek" => $apiKey].'
+                );
+            }
+
+            list($key, $definition) = self::resolvePreset($name);
+            $item = [
+                'name' => $key,
+                'type' => isset($definition['type']) ? $definition['type'] : 'openai',
+                'api_key' => (string) $value,
+                'base_uri' => $definition['base_uri'],
+            ];
+            if (isset($options['client'])) {
+                $item['client'] = $options['client'];
+            }
+            $items[] = $item;
+            $canonicalNames[] = $key;
+
+            if ($defaultModel === null) {
+                $defaultModel = $definition['model'];
+            }
+        }
+
+        $config = $options;
+        unset($config['client']);
+        $config['providers'] = $items;
+        $config['chain'] = $canonicalNames;
+
+        return self::make($config, $defaultModel);
+    }
+
+    /**
+     * Build a ChatRequest using the configured default model.
+     * Pass $model to override it for a single call.
+     */
+    public function request(
+        string $prompt,
+        ?string $system = null,
+        ?string $model = null,
+        ?float $temperature = null
+    ): ChatRequest {
+        $modelName = $model ?? $this->model;
+        if ($modelName === null || trim($modelName) === '') {
+            throw new RelayException(
+                'AI has no default model. Pass $model explicitly or configure it via '
+                .'AI::make(["model" => "..."]).'
+            );
+        }
+
+        return Prompt::chat($modelName, $prompt, $system, $temperature);
+    }
+
+    /**
+     * Send a fully-built request through the default chain.
+     */
+    public function send(ChatRequest $request): ChatResponse
+    {
+        return $this->relay->chat($this->chain, $request);
+    }
+
+    /**
+     * The shortest path to a text answer.
+     */
+    public function ask(
+        string $prompt,
+        ?string $system = null,
+        ?string $model = null,
+        ?float $temperature = null
+    ): string {
+        return $this->send($this->request($prompt, $system, $model, $temperature))->content;
+    }
+
+    /**
+     * Structured output through the default chain.
+     *
+     * @param array<string, mixed> $schema raw JSON Schema (object form)
+     * @return array<string, mixed>
+     */
+    public function askJson(
+        string $prompt,
+        array $schema,
+        ?string $system = null,
+        ?string $model = null
+    ): array {
+        return $this->relay->chatJson(
+            $this->chain,
+            $this->request($prompt, $system, $model),
+            $schema
+        );
+    }
+
+    /**
+     * Streaming text. Yields non-empty content chunks only — role, finish
+     * reason and usage deltas are intentionally filtered out; use
+     * {@see self::relay()}->stream() when you need those.
+     *
+     * @return \Generator<string>
+     */
+    public function askStream(
+        string $prompt,
+        ?string $system = null,
+        ?string $model = null
+    ): \Generator {
+        foreach ($this->relay->stream($this->chain, $this->request($prompt, $system, $model)) as $delta) {
+            if ($delta->content !== null && $delta->content !== '') {
+                yield $delta->content;
+            }
+        }
+    }
+
+    /**
+     * Fan out many prompts concurrently through the default chain.
+     * Result keys match the input keys; each item resolves to a BatchResult.
+     *
+     * @param array<array-key, string> $prompts
+     * @return array<array-key, BatchResult>
+     */
+    public function askBatch(array $prompts, ?string $system = null, ?string $model = null): array
+    {
+        $requests = [];
+        foreach ($prompts as $key => $prompt) {
+            $requests[$key] = $this->request((string) $prompt, $system, $model);
+        }
+
+        return $this->relay->batch($this->chain, $requests);
+    }
+
+    /**
+     * Attach a knowledge base. Returns a new instance — the original is unchanged.
+     */
+    public function withKnowledgeBase(KnowledgeBase $knowledgeBase): self
+    {
+        return new self($this->relay, $this->chain, $this->model, $knowledgeBase);
+    }
+
+    public function knowledgeBase(): ?KnowledgeBase
+    {
+        return $this->knowledgeBase;
+    }
+
+    /**
+     * Retrieve context from the configured knowledge base, ask the model, and
+     * return both the answer and the sources (so your app can render citations).
+     *
+     * @return array{answer: string, sources: list<array<string, mixed>>}
+     */
+    public function answerWithContext(
+        string $question,
+        ?string $system = null,
+        ?string $model = null,
+        array $retrievalOptions = []
+    ): array {
+        if ($this->knowledgeBase === null) {
+            throw new RelayException(
+                'AI has no knowledge base. Configure "knowledge_base" or use withKnowledgeBase().'
+            );
+        }
+
+        return $this->answerWithRetriever(
+            $question,
+            $this->knowledgeBase->retriever(),
+            $system,
+            $model,
+            $retrievalOptions
+        );
+    }
+
+    /**
+     * Text-only shortcut for answerWithContext().
+     */
+    public function askWithContext(
+        string $question,
+        ?string $system = null,
+        ?string $model = null,
+        array $retrievalOptions = []
+    ): string {
+        return $this->answerWithContext($question, $system, $model, $retrievalOptions)['answer'];
+    }
+
+    /**
+     * Same flow with any Retriever — including a CachedRetriever or
+     * SemanticCachedRetriever wrapping your knowledge base.
+     *
+     * @return array{answer: string, sources: list<array<string, mixed>>}
+     */
+    public function answerWithRetriever(
+        string $question,
+        RetrieverContract $retriever,
+        ?string $system = null,
+        ?string $model = null,
+        array $retrievalOptions = []
+    ): array {
+        $sources = $retriever->retrieve($question, $retrievalOptions);
+        $context = self::formatContext($sources);
+
+        $prompt = $context === ''
+            ? $question
+            : "参考资料：\n{$context}\n\n问题：{$question}";
+        $system = $system ?? '只根据给定资料回答；资料不足时明确说不知道。';
+
+        return [
+            'answer' => $this->ask($prompt, $system, $model),
+            'sources' => $sources,
+        ];
+    }
+
+    public function askWithRetriever(
+        string $question,
+        RetrieverContract $retriever,
+        ?string $system = null,
+        ?string $model = null,
+        array $retrievalOptions = []
+    ): string {
+        return $this->answerWithRetriever($question, $retriever, $system, $model, $retrievalOptions)['answer'];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $sources
+     */
+    private static function formatContext(array $sources): string
+    {
+        $lines = [];
+        foreach ($sources as $index => $source) {
+            $text = '';
+            if (isset($source['text']) && is_string($source['text'])) {
+                $text = $source['text'];
+            } elseif (isset($source['content']) && is_string($source['content'])) {
+                $text = $source['content'];
+            }
+            $text = trim($text);
+            if ($text === '') {
+                continue;
+            }
+            $lines[] = sprintf('[%d] %s', $index + 1, $text);
+        }
+
+        return implode("\n", $lines);
+    }
+
+    /**
+     * Escape hatch to the full low-level gateway (chat/stream/chatJson/batch,
+     * hooks, circuit breaker, middleware, ...).
+     */
+    public function relay(): Relay
+    {
+        return $this->relay;
+    }
+
+    /** @return list<string> the provider names used for fallback, in order */
+    public function chainNames(): array
+    {
+        return $this->chain;
+    }
+
+    public function model(): ?string
+    {
+        return $this->model;
+    }
+
+    /**
+     * @return list<string> canonical preset names available out of the box
+     */
+    public static function presets(): array
+    {
+        return array_values(array_unique(array_merge(
+            array_keys(self::PRESETS),
+            array_values(self::ALIASES)
+        )));
+    }
+
+    /**
+     * @return array{0: string, 1: array<string, string>}
+     */
+    private static function resolvePreset(string $name): array
+    {
+        $key = strtolower(trim($name));
+        if ($key === '') {
+            throw new RelayException('AI preset name must not be empty.');
+        }
+        if (isset(self::ALIASES[$key])) {
+            $key = self::ALIASES[$key];
+        }
+        if (! isset(self::PRESETS[$key])) {
+            throw new RelayException(sprintf(
+                'Unknown AI preset "%s". Available: %s.',
+                $name,
+                implode(', ', array_keys(self::PRESETS))
+            ));
+        }
+
+        return [$key, self::PRESETS[$key]];
+    }
+}

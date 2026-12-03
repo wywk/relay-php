@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relay\Integrations\Laravel;
 
 use Illuminate\Support\ServiceProvider;
+use Relay\AI;
 use Relay\Retrieval\LaravelCacheStore;
 use Relay\Relay;
 use Relay\RelayFactory;
@@ -60,6 +61,13 @@ class RelayServiceProvider extends ServiceProvider
 
         $this->app->alias('relay', Relay::class);
 
+        // High-level facade: the same config plus an optional 'model' key.
+        // Resolve with app(AI::class), app('relay.ai') or AIFacade::ask().
+        $this->app->singleton('relay.ai', function ($app) {
+            return AI::make($app->make('config')->get('relay', []));
+        });
+        $this->app->alias('relay.ai', AI::class);
+
         // Retrieval cache storage: a Laravel cache store (defaults to the
         // app default store; set relay.retrieval_cache.store to 'redis' etc.).
         $this->app->singleton('relay.retrieval_cache.store', function ($app) {
@@ -90,7 +98,7 @@ class RelayServiceProvider extends ServiceProvider
 
     public function provides(): array
     {
-        return ['relay', Relay::class, 'relay.retrieval_cache.store', 'relay.retrieval_cache'];
+        return ['relay', Relay::class, 'relay.ai', AI::class, 'relay.retrieval_cache.store', 'relay.retrieval_cache'];
     }
 
     private function defaultConfigPath(): string

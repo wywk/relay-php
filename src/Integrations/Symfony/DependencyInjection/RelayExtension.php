@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Relay\Integrations\Symfony\DependencyInjection;
 
+use Relay\AI;
 use Relay\Relay;
 use Relay\RelayFactory;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
@@ -44,6 +45,14 @@ class RelayExtension extends Extension
         $definition->setPublic(true);
 
         $container->setAlias('relay', Relay::class)->setPublic(true);
+
+        // High-level facade: same config, optional 'model' key as default.
+        $aiDefinition = $container->register(AI::class, AI::class);
+        $aiDefinition->setFactory([AI::class, 'make']);
+        $aiDefinition->addArgument($config);
+        $aiDefinition->setPublic(true);
+
+        $container->setAlias('relay.ai', AI::class)->setPublic(true);
     }
 
     public function getConfiguration(array $config, ContainerBuilder $container): ?ConfigurationInterface
@@ -100,6 +109,7 @@ class RelayConfiguration implements ConfigurationInterface
             ->end()->end()
             ->arrayNode('chain')->scalarPrototype()->end()
             ->end()
+            ->scalarNode('model')->end()
             ->integerNode('max_retries')->min(0)->defaultValue(2)->end()
             ->integerNode('retry_delay_ms')->min(0)->defaultValue(300)->end()
             ->integerNode('failure_threshold')->min(0)->defaultValue(0)->end()

@@ -1,9 +1,9 @@
 {
     "name": "relay-php/relay",
-    "description": "Framework-agnostic, production-ready LLM gateway client for PHP — Chinese providers first, with retries and fallback built in.",
+    "description": "Framework-agnostic LLM framework for PHP — one AI facade for DeepSeek/Qwen/Claude with presets, retries, fallback and RAG built in.",
     "type": "library",
     "license": "MIT",
-    "keywords": ["php", "llm", "ai", "openai", "deepseek", "qwen", "gateway", "api-client"],
+    "keywords": ["php", "llm", "ai", "ai-framework", "openai", "deepseek", "qwen", "hyperf", "gateway", "api-client"],
     "require": {
         "php": "^7.4 || ^8.0",
         "psr/http-client": "^1.0",
@@ -15,6 +15,8 @@
         "phpunit/phpunit": "^9.6 || ^10.5 || ^11.5"
     },
     "suggest": {
+        "hyperf/di": "Hyperf bridge (^2.2 || ^3.0): auto-discovered ConfigProvider injecting Relay and AI",
+        "hyperf/config": "Hyperf bridge (^2.2 || ^3.0): read config/autoload/relay.php for the Hyperf bindings",
         "hyperf/cache": "Hyperf bridge (^2.2 || ^3.0): HyperfCacheStore for the retrieval cache",
         "illuminate/support": "Laravel bridge (^7.0 || ^8.0 || ^9.0 || ^10.0 || ^11.0): RelayServiceProvider + RelayFacade",
         "symfony/http-kernel": "Symfony bridge (^5.4 || ^6.0 || ^7.0): RelayBundle",
@@ -42,6 +44,9 @@
             "providers": [
                 "Relay\\Integrations\\Laravel\\RelayServiceProvider"
             ]
+        },
+        "hyperf": {
+            "config": "Relay\\Integrations\\Hyperf\\ConfigProvider"
         }
     }
 }

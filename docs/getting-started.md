@@ -5,7 +5,7 @@
 ## 目录
 
 1. [安装](#安装)
-2. [第一个请求](#第一个请求)
+2. [第一个请求（AI 门面 / 手动构建）](#第一个请求)
 3. [降级链：核心概念](#降级链核心概念)
 4. [推荐：用 RelayFactory 配置化构建](#推荐用-relayfactory-配置化构建)
 5. [流式输出](#流式输出)
@@ -26,7 +26,24 @@ composer require relay-php/relay
 
 ## 第一个请求
 
-最直接的用法——手动构造：
+### 最快路径：AI 门面（先跑通这个）
+
+```php
+require 'vendor/autoload.php';
+
+use Relay\AI;
+
+$ai = AI::preset('deepseek', getenv('DEEPSEEK_API_KEY'));
+echo $ai->ask('你好，介绍一下你自己');
+```
+
+三行就通了。`AI` 记住默认 provider 链和模型，简单调用不用手写 `ChatRequest` / `Message`。
+多 provider 降级只需 `AI::chain(['deepseek' => $k1, 'qwen' => $k2])`。
+各框架如何拿到 `$ai` 见 [frameworks.md](./frameworks.md)。
+
+### 完全控制：手动构建网关
+
+需要自己安排 provider / 模型 / 钩子时，回到底层写法：
 
 ```php
 use GuzzleHttp\Client;
@@ -110,8 +127,8 @@ Laravel / Symfony 的桥接就是它的薄壳，配置项完全一致。
 use Relay\DTO\StreamDelta;
 
 foreach ($relay->stream(['deepseek', 'claude'], $request) as $delta) {
-    if ($delta->text !== null) {
-        echo $delta->text;
+    if ($delta->content !== null) {
+        echo $delta->content;
     }
 }
 ```
@@ -200,8 +217,7 @@ $relay = RelayFactory::fromArray([
 
 各机制深入阅读：
 
-- 异常分类与 Retry-After：[docs/error-handling.md](./error-handling.md)
-- 重试策略（linear / exponential+jitter / 自定义）：[docs/retry-strategy.md](./retry-strategy.md)
+- 异常分类、Retry-After 与重试策略（linear / exponential+jitter / 自定义）：[docs/reliability.md](./reliability.md)
 - 上下文窗口裁剪（长对话防 400）：[docs/context-window.md](./context-window.md)
 - 中间件管道与 batch 并发：[docs/middleware-and-batch.md](./middleware-and-batch.md)
 - Prompt 构造助手：[docs/prompt-helpers.md](./prompt-helpers.md)
@@ -228,10 +244,9 @@ README 中英两份都有对应章节的完整代码。
 
 ## 明确的边界
 
-Relay 是**客户端编排库**：请求稳定送达、重试降级、熔断、流式、结构化输出、多协议适配。它不做：
+Relay 是**客户端框架**：请求稳定送达、重试降级、熔断、流式、结构化输出、多协议适配，外加 RAG 侧的检索缓存、向量化与语义缓存。它不做：
 
 - 中转/代理/计费/配额/审计
-- Embeddings、向量库
-- Agent 循环、工具执行、记忆管理
+- Agent 循环、工具执行、记忆管理（工具执行权始终在你的应用）
 
 这些属于你的应用层。执行工具、决定重试策略的业务后果、成本核算，都是应用侧的事。

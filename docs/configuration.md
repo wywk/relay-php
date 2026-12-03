@@ -81,7 +81,7 @@ $response = $relay->chat($chain, $request);
 | `['type' => 'exponential', 'base_delay_ms' => 500, 'multiplier' => 2.0, 'max_delay_ms' => 30000, 'jitter_ratio' => 0.2]` | 指数退避，全部参数可调 |
 | `RetryStrategy` 实例 | 完全自定义，实现 `delayMs(int $attempt, ?Throwable $error): int` |
 
-**429 例外**：响应带 `Retry-After` 时，服务端指定值永远覆盖策略延迟。详见 [docs/retry-strategy.md](./retry-strategy.md)。
+**429 例外**：响应带 `Retry-After` 时，服务端指定值永远覆盖策略延迟。详见 [docs/reliability.md](./reliability.md)。
 
 ## `middleware` 条目形式
 
@@ -102,7 +102,7 @@ $response = $relay->chat($chain, $request);
 
 ## `retrieval_cache`（RAG 检索缓存）
 
-检索缓存独立于 Relay 实例，用 `RelayFactory::cachedRetriever()` 构建（完整说明见 [docs/retrieval-cache.md](./retrieval-cache.md)）：
+检索缓存独立于 Relay 实例，用 `RelayFactory::cachedRetriever()` 构建（完整说明见 [docs/retrieval-cache.md](./rag/retrieval-cache.md)）：
 
 ```php
 use Relay\RelayFactory;

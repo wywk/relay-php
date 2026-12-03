@@ -1,0 +1,170 @@
+# 知识库问答（端到端 RAG）
+
+> 补上 RAG 的前半段：**文档 → 切片 → 向量 → 检索 → 生成**。
+> v1.10.0+ · 零新增依赖 · 完全离线可跑的示例见 [`examples/knowledge-base.php`](../../examples/knowledge-base.php)。
+
+Relay 之前已经有向量化、向量库和两级检索缓存，但"把文档变成可检索知识库"这一步要自己写。
+`KnowledgeBase` 补齐这一段，`AI::askWithContext()` 把检索和生成接成一行调用。
+
+## 1. 最快上手（离线可跑）
+
+```php
+use Relay\AI;
+use Relay\DTO\Document;
+use Relay\KnowledgeBase;
+use Relay\Retrieval\InMemoryVectorStore;
+
+// 生产环境换成 RelayFactory::embedder([...])：智谱 / 硅基流动 / OpenAI / Ollama 都可以
+$embedder = new MyEmbedder();
+
+$kb = new KnowledgeBase($embedder, new InMemoryVectorStore(), null, 'faq');
+
+// 入库：同一文档重复 ingest 会覆盖，不会重复
+$kb->ingest([
+    new Document('退货流程：登录账户后联系客服，寄回后 3 天内退款。', ['id' => 'faq-1']),
+    new Document('密码重置：点击忘记密码，用手机验证码重置。', ['id' => 'faq-2']),
+]);
+
+// 直接检索
+$hits = $kb->search('怎么退货', ['top_k' => 2]);
+// hits[0] = ['id' => ..., 'score' => 0.81, 'text' => ..., 'metadata' => ['id' => 'faq-1', ...]]
+
+// 一行问答：检索 → 拼上下文 → 生成
+$answer = $ai->askWithContext('怎么退货？');
+echo $answer;
+```
+
+需要引用来源时用 `answerWithContext()`：
+
+```php
+$result = $ai->answerWithContext('怎么退货？');
+echo $result['answer'];                              // 模型回答
+echo $result['sources'][0]['metadata']['source'];    // 命中文档的来源
+```
+
+## 2. 配置化构建（推荐给框架项目）
+
+```php
+use Relay\RelayFactory;
+
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [
+        'name' => 'siliconflow',
+        'api_key' => getenv('SILICONFLOW_API_KEY'),
+        'base_uri' => 'https://api.siliconflow.cn/v1',
+        'model' => 'BAAI/bge-m3',
+        'dimensions' => 1024,
+    ],
+    'vector_store' => [
+        'type' => 'milvus',
+        'base_uri' => 'http://127.0.0.1:19530',
+        'token' => '',
+        'collection' => 'my_knowledge',
+        'dimension' => 1024,
+        'metric_type' => 'COSINE',
+        'auto_create' => true,
+    ],
+    'splitter' => [
+        'type' => 'character',
+        'chunk_size' => 800,
+        'chunk_overlap' => 100,
+    ],
+    'index' => 'faq',
+    'top_k' => 5,
+    'min_score' => 0.01,
+]);
+```
+
+各框架里 `$kb` 和 `$ai` 一样：交给容器单例，业务代码注入即可。见 [frameworks.md](../frameworks.md)。
+
+## 3. 接入 AI 门面
+
+配置里直接写 `knowledge_base`，`askWithContext()` 开箱即用：
+
+```php
+$ai = AI::make([
+    'providers' => [
+        ['name' => 'deepseek', 'api_key' => getenv('DEEPSEEK_API_KEY'), 'base_uri' => 'https://api.deepseek.com/v1'],
+    ],
+    'model' => 'deepseek-chat',
+    'knowledge_base' => [
+        'embedder' => [/* 同上 */],
+        'vector_store' => ['type' => 'milvus', /* ... */],
+    ],
+]);
+
+echo $ai->askWithContext('怎么退货？');
+```
+
+已经建好的门面可以挂知识库（返回新实例，原对象不变）：
+
+```php
+$ai = $ai->withKnowledgeBase($kb);
+```
+
+## 4. 叠加检索缓存
+
+`VectorRetriever` 实现标准 `Retriever` 契约，所以之前做的缓存可以原样套上去：
+
+```php
+// 精确缓存：归一化后的相同问法直接命中
+$cached = RelayFactory::cachedRetriever([
+    'inner' => $kb->retriever(),
+    'store' => 'hyperf',   // 多 worker 必须用 Redis / hyperf，不能用 array
+    'ttl' => 300,
+]);
+
+// 语义缓存：不同问法但语义相近也能复用检索结果
+$semantic = RelayFactory::semanticRetriever([
+    'inner' => $kb->retriever(),
+    'embedder' => [/* 向量化配置 */],
+    'vector_store' => [/* Milvus 配置 */],
+    'threshold' => 0.92,
+]);
+
+// 两种缓存都能直接喂给 AI
+echo $ai->askWithRetriever('退货怎么办', $cached);
+echo $ai->askWithRetriever('商品怎么退', $semantic);
+```
+
+也可以把缓存后的 retriever 交给 `withKnowledgeBase()` 之外的路径：
+`AI::answerWithRetriever()` 接受任意 `Retriever`，是给自定义检索源留的口子。
+
+## 5. 切分策略
+
+内置 `CharacterTextSplitter` 按 Unicode 字符切分（中文不会被切坏），优先在换行或句号处断句：
+
+```php
+$splitter = new CharacterTextSplitter(
+    800,   // chunk_size
+    100,   // chunk_overlap：相邻切片重叠，避免答案跨边界被切开
+);
+
+$kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
+```
+
+自定义切分实现 `Relay\Contracts\TextSplitter` 即可（比如按 Markdown 标题切）。每个切片都会
+继承原文档的 metadata，并补上 `source` 和 `chunk_index`。
+
+## 6. 参数与生产注意
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `chunk_size` | 800 | 切片字符数。太小丢上下文，太大噪声多 |
+| `chunk_overlap` | 100 | 相邻切片重叠字符数，防答案被切开 |
+| `top_k` | 5 | 每次检索返回的切片数 |
+| `min_score` | 0.01 | 相似度下限；默认已过滤完全无关的正交结果 |
+| `index` | `default` | 命名空间。多知识库共用一个 Milvus collection 时必填不同值 |
+
+- **重新入库**：id 用 `sha1(index + source + chunk_index)` 生成，同一文档重复 ingest 是覆盖，可以放心重跑。
+- **维度一致**：`min_score` 的余弦相似度与向量维度无关，但 embedder 和向量库的 `dimension` 必须一致（Milvus 建表时定死）。
+- **DeepSeek 没有 embeddings 接口**：生成继续用 DeepSeek，向量化换智谱 / 硅基流动 / 百炼 / Ollama。
+- **空检索结果**：`answerWithContext()` 会把问题原样发给模型并带上"资料不足说不知道"的 system 提示，不会凭空编造上下文。
+
+## 7. 相关文档
+
+- [Embeddings](../rag/embeddings.md) — 配置任意 OpenAI 兼容向量化端点
+- [检索缓存](./retrieval-cache.md) — 归一化 + 结果缓存
+- [语义相似缓存](./semantic-cache.md) — 基于相似度的缓存
+- [Milvus 部署](./milvus-deployment.md) — 生产向量库部署
+- [框架接入](../frameworks.md) — 各框架怎么拿到 `$ai` / `$kb`

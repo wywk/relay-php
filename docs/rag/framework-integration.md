@@ -2,7 +2,7 @@
 
 > 适用版本：v1.7.3+ · 本文把「装包 → 注册 Relay → 接检索缓存 → 业务调用」串成完整闭环。
 > 缓存后端的配置矩阵见 [cache-integrations.md](./cache-integrations.md)，
-> 全部配置键见 [configuration.md](./configuration.md)，从零入门见 [getting-started.md](./getting-started.md)。
+> 全部配置键见 [configuration.md](../configuration.md)，从零入门见 [getting-started.md](../getting-started.md)。
 
 Relay 核心是框架无关的；各框架只是「怎么把对象交给容器」不同。统一流程：
 
