@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.3] - 2026-12-03
+
+### Added
+
+- `docs/framework-integration.md`: an end-to-end integration guide covering
+  Laravel, Hyperf, ThinkPHP, Symfony and plain PHP / other frameworks —
+  install, Relay registration, retrieval cache wiring, business usage and
+  a verification checklist (including the Swoole multi-worker cache caveat).
+  Both READMEs now index the guide.
+
 ## [1.7.2] - 2026-12-03
 
 ### Added

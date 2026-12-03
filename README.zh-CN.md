@@ -111,6 +111,7 @@ foreach ($relay->stream(
 ## 文档
 
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
+- [各框架接入指南](./docs/framework-integration.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 端到端接入
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环
 - [异常处理](./docs/error-handling.md) — 细分异常体系与 429 Retry-After

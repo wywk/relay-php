@@ -113,6 +113,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 All guides are in Chinese; code samples are language-neutral.
 
 - [Getting started](./docs/getting-started.md) — the full path from install to production config, with a troubleshooting table
+- [Framework integration](./docs/framework-integration.md) — end-to-end wiring for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
 - [Function calling](./docs/function-calling.md) — complete tool-call loops
 - [Error handling](./docs/error-handling.md) — typed exception hierarchy and 429 Retry-After

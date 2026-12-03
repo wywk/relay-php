@@ -1,6 +1,6 @@
 # 缓存接入统一指南
 
-> 适用版本：v1.7.2+ · 完整示例：`examples/retrieval-cache.php` · 缓存行为细节：[docs/retrieval-cache.md](./retrieval-cache.md)
+> 适用版本：v1.7.2+ · 完整示例：`examples/retrieval-cache.php` · 缓存行为细节：[docs/retrieval-cache.md](./retrieval-cache.md) · 装包到业务调用的端到端流程：[docs/framework-integration.md](./framework-integration.md)
 
 从 v1.7.2 起，**不需要记住任何适配器类**。所有框架、所有后端都从同一个入口进：
 `RelayFactory::cachedRetriever()` 的 `store` 配置键（或直接调用 `CacheStoreFactory::create()`）。
