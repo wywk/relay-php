@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.7.2] - 2026-12-03
+
+### Added
+
+- Unified cache entry point: `Relay\Retrieval\CacheStoreFactory::create()` and
+  the `store` key of `RelayFactory::cachedRetriever()` now accept a type
+  string (`auto` / `array` / `redis` / `laravel` / `hyperf` / `thinkphp` /
+  `psr16`) or a config array — no adapter class names in application code.
+  `auto` detects Hyperf → Laravel → ThinkPHP → in-process ArrayCache with
+  guarded class/function checks and zero framework requirements.
+- `docs/cache-integrations.md`: one guide covering every framework and the
+  full `store` config matrix; README indexes and `config/relay.php` updated.
+
 ## [1.7.1] - 2026-12-02
 
 ### Added

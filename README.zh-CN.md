@@ -119,6 +119,7 @@ foreach ($relay->stream(
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
 - [检索缓存](./docs/retrieval-cache.md) — RAG 场景的查询归一化与结果缓存
+- [缓存接入统一指南](./docs/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
 - [可运行示例](./examples/) — 12 个覆盖全部主要功能的示例脚本
 
 ## 熔断器

@@ -7,6 +7,7 @@ namespace Relay\Tests;
 use PHPUnit\Framework\TestCase;
 use Relay\Exceptions\RelayException;
 use Relay\Retrieval\ArrayCache;
+use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\ClosureRetriever;
 use Relay\Retrieval\HyperfCacheStore;
@@ -618,5 +619,141 @@ final class RetrievalCacheTest extends TestCase
         self::assertNull($store->get('b'));
 
         $redis->close();
+    }
+
+    // ------------------------------------------------------------------
+    // Unified cache store factory
+    // ------------------------------------------------------------------
+
+    private function psr16ShapedStub(): object
+    {
+        return new class {
+            /** @var array<string, mixed> */
+            public array $data = [];
+
+            public function get(string $key, $default = null)
+            {
+                return $this->data[$key] ?? $default;
+            }
+
+            public function set(string $key, $value, $ttl = null): void
+            {
+                $this->data[$key] = $value;
+            }
+
+            public function delete(string $key): void
+            {
+                unset($this->data[$key]);
+            }
+
+            public function clear(): void
+            {
+                $this->data = [];
+            }
+        };
+    }
+
+    public function testCacheStoreFactoryInstanceAndArray(): void
+    {
+        $cache = new ArrayCache();
+        self::assertSame($cache, CacheStoreFactory::create($cache));
+        self::assertInstanceOf(ArrayCache::class, CacheStoreFactory::create('array'));
+        self::assertInstanceOf(ArrayCache::class, CacheStoreFactory::create());
+        self::assertInstanceOf(ArrayCache::class, CacheStoreFactory::create('auto'));
+    }
+
+    public function testCacheStoreFactoryExplicitRedisWithClient(): void
+    {
+        $client = new class {
+            /** @var array<string, string> */
+            public array $kv = [];
+
+            public function get(string $key)
+            {
+                return $this->kv[$key] ?? false;
+            }
+
+            public function set(string $key, string $value, $ttl = null): void
+            {
+                $this->kv[$key] = $value;
+            }
+
+            public function setex(string $key, int $ttl, string $value): void
+            {
+                $this->kv[$key] = $value;
+            }
+
+            public function del(string ...$keys): int
+            {
+                foreach ($keys as $key) {
+                    unset($this->kv[$key]);
+                }
+
+                return 0;
+            }
+        };
+
+        $store = CacheStoreFactory::create(['type' => 'redis', 'client' => $client, 'prefix' => 'test:']);
+        self::assertInstanceOf(RedisCacheStore::class, $store);
+        $store->set('k', ['a' => 1], 60);
+        self::assertSame(['a' => 1], $store->get('k'));
+    }
+
+    public function testCacheStoreFactoryFrameworkTypesWithInjectedObjects(): void
+    {
+        self::assertInstanceOf(LaravelCacheStore::class, CacheStoreFactory::create([
+            'type' => 'laravel',
+            'cache' => new class {
+                public function get(string $key) { return null; }
+                public function put(string $key, $value, $ttl = null): void {}
+                public function forget(string $key): void {}
+            },
+        ]));
+
+        self::assertInstanceOf(ThinkCacheStore::class, CacheStoreFactory::create([
+            'type' => 'thinkphp',
+            'cache' => new class {
+                public function get(string $key, $default = null) { return null; }
+                public function set(string $key, $value, $ttl = null): void {}
+            },
+        ]));
+
+        self::assertInstanceOf(SimpleCacheStore::class, CacheStoreFactory::create([
+            'type' => 'psr16',
+            'cache' => $this->psr16ShapedStub(),
+        ]));
+        self::assertInstanceOf(SimpleCacheStore::class, CacheStoreFactory::create([
+            'type' => 'symfony',
+            'cache' => $this->psr16ShapedStub(),
+        ]));
+    }
+
+    public function testCacheStoreFactoryRejectsUnknownType(): void
+    {
+        $this->expectException(RelayException::class);
+        CacheStoreFactory::create('memcached');
+    }
+
+    public function testFactoryCachedRetrieverAcceptsStringAndArrayStoreSpec(): void
+    {
+        $calls = 0;
+        $inner = static function () use (&$calls): array {
+            $calls++;
+
+            return [['chunk' => 'x']];
+        };
+
+        $fromString = RelayFactory::cachedRetriever(['inner' => $inner, 'store' => 'array']);
+        $fromString->retrieve('q');
+        $fromString->retrieve('q');
+        self::assertSame(1, $calls);
+
+        $fromArray = RelayFactory::cachedRetriever([
+            'inner' => $inner,
+            'store' => ['type' => 'array'],
+        ]);
+        $fromArray->retrieve('q2');
+        $fromArray->retrieve('q2');
+        self::assertSame(2, $calls);
     }
 }

@@ -7,7 +7,6 @@ namespace Relay;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
-use Relay\Contracts\CacheStore as CacheStoreContract;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider as ProviderContract;
 use Relay\Contracts\Retriever as RetrieverContract;
@@ -18,7 +17,7 @@ use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OpenAICompatibleProvider;
-use Relay\Retrieval\ArrayCache;
+use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\ClosureRetriever;
 use Relay\Retrieval\QueryNormalizer;
@@ -197,7 +196,9 @@ final class RelayFactory
      * from a plain array config. Config shape:
      * [
      *     'inner'        => Retriever | callable(string $query, array $options): array,  (required)
-     *     'store'        => ?CacheStore,        // defaults to in-memory ArrayCache
+     *     'store'        => ?CacheStore | 'auto'|'array'|'redis'|'laravel'|'hyperf'|'thinkphp'|'psr16'
+     *                       | ['type' => 'redis', 'host' => '127.0.0.1', ...],
+     *                       // null/'auto' detects the framework; see docs/cache-integrations.md
      *     'index'        => 'default',          // namespace, part of the cache key
      *     'ttl'          => 300,                // seconds, 0 = no expiry
      *     'cache_empty'  => false,              // cache empty result sets
@@ -224,9 +225,7 @@ final class RelayFactory
             );
         }
 
-        $store = isset($config['store']) && $config['store'] instanceof CacheStoreContract
-            ? $config['store']
-            : new ArrayCache();
+        $store = CacheStoreFactory::create(isset($config['store']) ? $config['store'] : null);
 
         return new CachedRetriever(
             $inner,

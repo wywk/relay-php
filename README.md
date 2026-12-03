@@ -121,6 +121,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
 - [Retrieval cache](./docs/retrieval-cache.md) — query normalization + result caching for RAG
+- [Cache integrations](./docs/cache-integrations.md) — one `store` entry for Redis / Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Runnable examples](./examples/) — 12 scripts covering every major feature
 
 ## Circuit breaker

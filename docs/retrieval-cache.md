@@ -99,6 +99,10 @@ $stats = $cached->getStats();        // ['hits'=>12, 'misses'=>3, 'writes'=>3, '
 
 ## 五、存储后端：Redis 与框架自动适配
 
+> v1.7.2 起推荐统一入口：**不用选适配器类**，`RelayFactory::cachedRetriever()` 的
+> `store` 配置写 `'auto'` / `'redis'` / `'laravel'` / `'hyperf'` 即可自动适配。
+> 各框架完整接法见 [docs/cache-integrations.md](./cache-integrations.md)。本节保留底层类说明。
+
 默认的 `ArrayCache` 存在**当前进程内存**里（请求结束即失效，适合 CLI / 常驻进程）。
 跨请求、跨机器要换后端——实现 `CacheStore` 四个方法即可，库里已内置：
 

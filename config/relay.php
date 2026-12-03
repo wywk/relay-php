@@ -79,7 +79,11 @@ return [
     //     'inner' => function (string $query, array $options): array {
     //         return $knowledgeBase->search($query, $options);
     //     },
-    //     'store' => null,           // CacheStore instance; Laravel: cache store name; null = in-memory ArrayCache
+    //     'store' => 'auto',         // 统一入口：auto / array / redis / laravel /
+    //                               // hyperf / thinkphp / psr16，或 CacheStore 实例，
+    //                               // 或 ['type' => 'redis', 'host' => ...] 配置数组。
+    //                               // Laravel 直填缓存 store 名（如 'redis'）。
+    //                               // 详见 docs/cache-integrations.md
     //     'index' => 'default',      // namespace, part of the cache key
     //     'ttl' => 300,
     //     'cache_empty' => false,    // cache empty result sets
