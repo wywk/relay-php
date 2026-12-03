@@ -185,6 +185,7 @@ composer test
 | `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
 | `embeddings.php` | 通用向量化 provider + 余弦相似度（完全离线） |
 | `semantic-cache.php` | 语义相似缓存 + 内存向量库（完全离线） |
+| `milvus-config.php` | Milvus 完整配置：全部配置键、知识库、语义缓存、框架配置形态（默认只打印，不联网） |
 | `anthropic.php` | Anthropic provider 与跨协议降级 |
 
 ## API 稳定性（v1.0）

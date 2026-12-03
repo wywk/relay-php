@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.10.1] - 2026-12-03
+
+### Added
+
+- `examples/milvus-config.php`: complete Milvus integration reference — every
+  vector-store key (`base_uri` / `token` / `collection` / `dimension` /
+  `metric_type` / `score_mode` / `auto_create` / `timeout`), knowledge-base and
+  semantic-cache setups, framework config shapes, and raw `MilvusVectorStore`
+  usage. Prints the resolved config without any network call; `RUN=1` performs
+  a real ingest → search → grounded answer → cache-stats run.
+
+### Changed
+
+- `docs/rag/milvus-deployment.md`: section 7 now shows the knowledge-base
+  config alongside the semantic-cache one and links the runnable example.
+- README (zh + en): added `milvus-config.php` to the examples table.
+
 ## [1.10.0] - 2026-12-03
 
 ### Added

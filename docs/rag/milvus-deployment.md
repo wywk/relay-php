@@ -261,7 +261,41 @@ curl -s -X POST http://127.0.0.1:19530/v2/vectordb/collections/create \
 
 ## 七、relay 接入配置
 
-Milvus 跑通后，填进语义缓存即可（完整说明见 [semantic-cache.md](./semantic-cache.md)）：
+完整可复制的配置（全部键 + 知识库 + 语义缓存 + 框架形态）见
+[`examples/milvus-config.php`](../../examples/milvus-config.php)，默认只打印配置、不联网；`RUN=1` 时真跑入库与检索。
+
+**知识库（文档问答）**：
+
+```php
+use Relay\RelayFactory;
+
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [
+        'name' => 'siliconflow',
+        'api_key' => getenv('SILICONFLOW_API_KEY'),
+        'base_uri' => 'https://api.siliconflow.cn/v1',
+        'model' => 'BAAI/bge-m3',
+        'dimensions' => 1024,
+    ],
+    'vector_store' => [
+        'type' => 'milvus',
+        'base_uri' => 'http://127.0.0.1:19530',
+        'token' => '',                        // 未开鉴权留空；开了填 user:password
+        'collection' => 'relay_knowledge',
+        'dimension' => 1024,                  // 必须与 embedding 模型一致
+        'metric_type' => 'COSINE',
+        'score_mode' => 'cosine',             // cosine | ip | identity
+        'auto_create' => true,                // 自动建表 + load
+        'timeout' => 30,
+    ],
+    'splitter' => ['type' => 'character', 'chunk_size' => 800, 'chunk_overlap' => 100],
+    'index' => 'faq',
+    'top_k' => 5,
+    'min_score' => 0.01,
+]);
+```
+
+**语义缓存**（完整说明见 [semantic-cache.md](./semantic-cache.md)）：
 
 ```php
 use Relay\RelayFactory;

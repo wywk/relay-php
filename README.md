@@ -194,6 +194,7 @@ the environment; `context-trimming.php` is fully offline:
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |
 | `embeddings.php` | generic embedding provider + cosine similarity (fully offline) |
 | `semantic-cache.php` | semantic cache with in-memory vector store (fully offline) |
+| `milvus-config.php` | complete Milvus config: all keys, knowledge base, semantic cache, framework shapes (preview only, no network) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
 
 ## API stability (v1.0)
