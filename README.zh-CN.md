@@ -105,6 +105,7 @@ foreach ($relay->stream(
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
+- **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -121,7 +122,8 @@ foreach ($relay->stream(
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
 - [检索缓存](./docs/retrieval-cache.md) — RAG 场景的查询归一化与结果缓存
 - [缓存接入统一指南](./docs/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
-- [可运行示例](./examples/) — 12 个覆盖全部主要功能的示例脚本
+- [Embeddings（向量化）](./docs/embeddings.md) — 语义缓存 / 向量检索的通用向量化 provider
+- [可运行示例](./examples/) — 13 个覆盖全部主要功能的示例脚本
 
 ## 熔断器
 
@@ -488,6 +490,7 @@ composer test
 | `batch.php` | 并发请求与单路错误隔离 |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
+| `embeddings.php` | 通用向量化 provider + 余弦相似度（完全离线） |
 | `anthropic.php` | Anthropic provider 与跨协议降级 |
 
 ## API 稳定性（v1.0）

@@ -1,0 +1,123 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay\Providers;
+
+use GuzzleHttp\ClientInterface;
+use GuzzleHttp\Exception\GuzzleException;
+use Psr\Http\Message\ResponseInterface;
+use Relay\Contracts\EmbeddingProvider;
+use Relay\DTO\EmbeddingResponse;
+use Relay\Exceptions\ProviderErrorMapper;
+use Relay\Exceptions\RelayException;
+
+/**
+ * Talks to any provider exposing an OpenAI-compatible /embeddings endpoint.
+ *
+ * Covers OpenAI (text-embedding-3-small/large), Zhipu (embedding-3),
+ * SiliconFlow (BAAI/bge-m3), DashScope text-embedding-v3, Ollama and most
+ * self-hosted runtimes. DeepSeek has no embeddings endpoint — pair this with
+ * any of the above and keep DeepSeek for generation only.
+ */
+final class OpenAICompatibleEmbedder implements EmbeddingProvider
+{
+    /** @var string */
+    private string $name;
+
+    /** @var string */
+    private string $apiKey;
+
+    /** @var string */
+    private string $baseUri;
+
+    /** @var string */
+    private string $model;
+
+    /** @var ClientInterface */
+    private ClientInterface $client;
+
+    /** @var int|null optional output dimensions (text-embedding-3, bge-m3) */
+    private ?int $dimensions;
+
+    public function __construct(
+        string $name,
+        string $apiKey,
+        string $baseUri,
+        string $model,
+        ClientInterface $client,
+        ?int $dimensions = null
+    ) {
+        $this->name = $name;
+        $this->apiKey = $apiKey;
+        $this->baseUri = $baseUri;
+        $this->model = $model;
+        $this->client = $client;
+        $this->dimensions = $dimensions;
+    }
+
+    public function name(): string
+    {
+        return $this->name;
+    }
+
+    public function embed(array $texts): EmbeddingResponse
+    {
+        if ($texts === []) {
+            return new EmbeddingResponse([], $this->model, $this->name);
+        }
+
+        foreach ($texts as $text) {
+            if (! is_string($text)) {
+                throw new RelayException(sprintf('[%s] embed() expects an array of strings.', $this->name));
+            }
+        }
+
+        $json = [
+            'model' => $this->model,
+            'input' => array_values($texts),
+        ];
+        if ($this->dimensions !== null) {
+            $json['dimensions'] = $this->dimensions;
+        }
+
+        try {
+            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/embeddings', [
+                'json' => $json,
+                'headers' => $this->headers(),
+            ]);
+        } catch (GuzzleException $e) {
+            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+        }
+
+        return $this->parseResponse($response);
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function headers(): array
+    {
+        return [
+            'Authorization' => 'Bearer '.$this->apiKey,
+            'Accept' => 'application/json',
+        ];
+    }
+
+    private function parseResponse(ResponseInterface $response): EmbeddingResponse
+    {
+        $status = $response->getStatusCode();
+        $body = (string) $response->getBody();
+
+        if ($status < 200 || $status >= 300) {
+            throw ProviderErrorMapper::fromResponse($this->name, $response);
+        }
+
+        $data = json_decode($body, true);
+        if (! is_array($data)) {
+            throw new \Relay\Exceptions\ProviderException(sprintf('[%s] invalid JSON response', $this->name));
+        }
+
+        return EmbeddingResponse::fromOpenAIArray($data, $this->name);
+    }
+}

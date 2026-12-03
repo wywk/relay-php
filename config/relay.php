@@ -94,4 +94,16 @@ return [
     //     // 'on_cache_hit'  => function (string $index, string $key, string $query, array $results) {},
     //     // 'on_cache_miss' => function (string $index, string $key, string $query) {},
     // ],
+
+    // Embeddings (semantic cache / vector retrieval): any OpenAI-compatible
+    // /embeddings endpoint. Built with RelayFactory::embedder(); see docs/embeddings.md.
+    // DeepSeek has NO embeddings endpoint — use e.g. SiliconFlow / Zhipu / DashScope.
+    // 'embedder' => [
+    //     'name' => 'siliconflow',
+    //     'api_key' => 'sk-...',
+    //     'base_uri' => 'https://api.siliconflow.cn/v1',
+    //     'model' => 'BAAI/bge-m3',
+    //     // 'dimensions' => 1024,   // optional, model-dependent
+    //     // 'timeout' => 30,
+    // ],
 ];

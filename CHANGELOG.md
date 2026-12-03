@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] - 2026-12-03
+
+### Added
+
+- `Contracts/EmbeddingProvider`: text embedding contract (`name()`,
+  `embed(array $texts): EmbeddingResponse`), shaped after OpenAI `/embeddings`.
+- `DTO/EmbeddingResponse`: vectors / model / provider / usage, with
+  `fromOpenAIArray()` that reorders items by `index` to match input order,
+  plus `count()` and `first()` helpers.
+- `Providers/OpenAICompatibleEmbedder`: generic provider for any OpenAI-compatible
+  `/embeddings` endpoint (OpenAI, Zhipu embedding-3, SiliconFlow bge-m3,
+  DashScope, Ollama, self-hosted). Optional `dimensions`; empty input skips
+  the HTTP call; errors reuse the existing typed exception hierarchy.
+- `RelayFactory::embedder()` config-driven builder (name / api_key / base_uri /
+  model / dimensions / client / timeout) and `config/relay.php` template.
+- `docs/embeddings.md`, `examples/embeddings.php` (offline mock, cosine demo).
+- Note: DeepSeek has no embeddings endpoint — generation stays on DeepSeek,
+  vectorization uses a separate compatible provider.
+- Tests: 186 cases / 508 assertions, PHP 7.4 + 8.2 green.
+
 ## [1.7.3] - 2026-12-03
 
 ### Added

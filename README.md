@@ -105,6 +105,7 @@ Retry semantics differ slightly from `chat()`: failures **before the first chunk
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
+- **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -123,7 +124,8 @@ All guides are in Chinese; code samples are language-neutral.
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
 - [Retrieval cache](./docs/retrieval-cache.md) — query normalization + result caching for RAG
 - [Cache integrations](./docs/cache-integrations.md) — one `store` entry for Redis / Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
-- [Runnable examples](./examples/) — 12 scripts covering every major feature
+- [Embeddings](./docs/embeddings.md) — generic embedding provider for semantic cache / vector retrieval
+- [Runnable examples](./examples/) — 13 scripts covering every major feature
 
 ## Circuit breaker
 
@@ -484,6 +486,7 @@ the environment; `context-trimming.php` is fully offline:
 | `batch.php` | Concurrent requests with per-item error isolation |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |
+| `embeddings.php` | generic embedding provider + cosine similarity (fully offline) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
 
 ## API stability (v1.0)

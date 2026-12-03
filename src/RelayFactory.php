@@ -7,6 +7,7 @@ namespace Relay;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
+use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider as ProviderContract;
 use Relay\Contracts\Retriever as RetrieverContract;
@@ -16,6 +17,7 @@ use Relay\Exceptions\RelayException;
 use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\AnthropicProvider;
+use Relay\Providers\OpenAICompatibleEmbedder;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
@@ -236,6 +238,51 @@ final class RelayFactory
             ),
             $store,
             $config
+        );
+    }
+
+    /**
+     * Build an EmbeddingProvider from a plain array config. Config shape:
+     * [
+     *     'name'      => 'siliconflow',                  // required, non-empty
+     *     'api_key'   => 'sk-...',                       // required, non-empty
+     *     'base_uri'  => 'https://api.siliconflow.cn/v1',// required, non-empty
+     *     'model'     => 'BAAI/bge-m3',                  // required, non-empty
+     *     'dimensions'=> 1024,                           // optional; some models support it
+     *     'client'    => ?ClientInterface,               // optional, defaults to a Guzzle client
+     *     'timeout'   => 30,                             // Guzzle timeout seconds
+     * ]
+     *
+     * Any provider exposing an OpenAI-compatible /embeddings endpoint works:
+     * OpenAI, Zhipu (embedding-3), SiliconFlow (bge-m3), DashScope, Ollama, etc.
+     * DeepSeek has no embeddings endpoint — use it for generation only.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function embedder(array $config): EmbeddingProvider
+    {
+        foreach (['name', 'api_key', 'base_uri', 'model'] as $required) {
+            if (! isset($config[$required]) || ! is_string($config[$required]) || trim($config[$required]) === '') {
+                throw new RelayException(
+                    sprintf('Relay config error: embedder requires a non-empty "%s".', $required)
+                );
+            }
+        }
+
+        $client = isset($config['client']) && $config['client'] instanceof ClientInterface
+            ? $config['client']
+            : new Client([
+                'base_uri' => $config['base_uri'],
+                'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
+            ]);
+
+        return new OpenAICompatibleEmbedder(
+            $config['name'],
+            $config['api_key'],
+            $config['base_uri'],
+            $config['model'],
+            $client,
+            isset($config['dimensions']) ? (int) $config['dimensions'] : null
         );
     }
 
