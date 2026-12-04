@@ -19,19 +19,45 @@ final class Message
     public ?array $toolCalls;
 
     /**
+     * Mark this message as a prompt-cache breakpoint. Only honored by
+     * providers with explicit caching (Anthropic emits
+     * cache_control: {"type": "ephemeral"} on the merged system prompt);
+     * auto-caching providers (OpenAI, DeepSeek) ignore it — their caches
+     * key off a byte-stable prompt prefix instead.
+     */
+    public bool $cacheable;
+
+    /**
      * @param list<ToolCall>|null $toolCalls
      */
-    public function __construct(string $role, string $content, ?string $toolCallId = null, ?array $toolCalls = null)
-    {
+    public function __construct(
+        string $role,
+        string $content,
+        ?string $toolCallId = null,
+        ?array $toolCalls = null,
+        bool $cacheable = false
+    ) {
         $this->role = $role;
         $this->content = $content;
         $this->toolCallId = $toolCallId;
         $this->toolCalls = $toolCalls;
+        $this->cacheable = $cacheable;
     }
 
     public static function system(string $content): self
     {
         return new self('system', $content);
+    }
+
+    /**
+     * System prompt marked as a prompt-cache breakpoint. On Anthropic this
+     * turns into cache_control on the system prompt so its tokens are cached
+     * across calls (long system prompts + RAG context is the typical win);
+     * on auto-caching providers it behaves exactly like Message::system().
+     */
+    public static function cachedSystem(string $content): self
+    {
+        return new self('system', $content, null, null, true);
     }
 
     public static function user(string $content): self

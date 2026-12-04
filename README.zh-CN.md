@@ -209,6 +209,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。
+- **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；零新增依赖，已有的检索缓存可以直接叠加。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
@@ -232,6 +233,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
 - [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测
+- [Prompt Caching](./docs/prompt-caching.md) — 提示词缓存：断点标记、统一缓存指标、折扣计费口径
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
@@ -271,6 +273,7 @@ composer test
 | `chat-session.php` | 多轮对话：Conversation 记历史 + MessageWindow 裁剪 + 流式回复 |
 | `sse-endpoint.php` | 把模型流式输出推给浏览器（SSE 端点，`php -S` 可跑） |
 | `usage-cost.php` | 三种调用形态的 token 采集 + 成本换算账单 |
+| `prompt-caching.php` | 离线：三家协议缓存指标统一读取 + Anthropic 断点映射 + 折扣账单 |
 | `tools.php` | Function calling 完整闭环 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |

@@ -184,10 +184,14 @@ final class AnthropicProvider implements AsyncProvider
     private function buildPayload(ChatRequest $request): array
     {
         $systemParts = [];
+        $systemCacheable = false;
         $messages = [];
         foreach ($request->messages as $message) {
             if ($message->role === 'system') {
                 $systemParts[] = $message->content;
+                if ($message->cacheable) {
+                    $systemCacheable = true;
+                }
 
                 continue;
             }
@@ -202,13 +206,16 @@ final class AnthropicProvider implements AsyncProvider
         ];
 
         if ($systemParts !== []) {
-            $payload['system'] = implode("\n\n", $systemParts);
+            $payload['system'] = self::systemPayload(implode("\n\n", $systemParts), $systemCacheable);
         }
         if ($request->temperature !== null) {
             $payload['temperature'] = $request->temperature;
         }
         if ($request->jsonSchema !== null) {
-            $payload['system'] = trim(($payload['system'] ?? '')."\n\n".$this->jsonSchemaInstruction($request->jsonSchema));
+            $payload['system'] = self::appendSystemInstruction(
+                $payload['system'] ?? null,
+                $this->jsonSchemaInstruction($request->jsonSchema)
+            );
         }
         if ($request->tools !== null && $request->tools !== []) {
             $tools = [];
@@ -224,6 +231,47 @@ final class AnthropicProvider implements AsyncProvider
         }
 
         return array_replace($payload, $request->extra ?? []);
+    }
+
+    /**
+     * System prompt payload: plain string normally; when a cacheable system
+     * message was supplied, emit a text block carrying an ephemeral
+     * cache_control breakpoint so the prefix is cached across calls.
+     *
+     * @return string|list<array<string, mixed>>
+     */
+    private static function systemPayload(string $text, bool $cacheable)
+    {
+        if (! $cacheable) {
+            return $text;
+        }
+
+        return [[
+            'type' => 'text',
+            'text' => $text,
+            'cache_control' => ['type' => 'ephemeral'],
+        ]];
+    }
+
+    /**
+     * Append the structured-output instruction to the system payload,
+     * whichever shape it currently has. When the system is a cached block
+     * list, the instruction becomes an extra block AFTER the cache
+     * breakpoint — the stable prefix stays cached, the instruction (which
+     * varies per schema) does not pollute the cache key.
+     *
+     * @param string|list<array<string, mixed>>|null $system
+     * @return string|list<array<string, mixed>>
+     */
+    private static function appendSystemInstruction($system, string $instruction)
+    {
+        if (is_array($system)) {
+            $system[] = ['type' => 'text', 'text' => $instruction];
+
+            return $system;
+        }
+
+        return trim((string) $system."\n\n".$instruction);
     }
 
     /**
@@ -383,7 +431,13 @@ final class AnthropicProvider implements AsyncProvider
         $input = (int) ($data['input_tokens'] ?? 0);
         $output = (int) ($data['output_tokens'] ?? 0);
 
-        return new Usage($input, $output, $input + $output);
+        return new Usage(
+            $input,
+            $output,
+            $input + $output,
+            (int) ($data['cache_read_input_tokens'] ?? 0),
+            (int) ($data['cache_creation_input_tokens'] ?? 0)
+        );
     }
 
     /**
@@ -434,18 +488,24 @@ final class AnthropicProvider implements AsyncProvider
                 ? $data['message']['usage']
                 : [];
             $input = (int) ($usage['input_tokens'] ?? 0);
+            $read = (int) ($usage['cache_read_input_tokens'] ?? 0);
+            $write = (int) ($usage['cache_creation_input_tokens'] ?? 0);
 
-            return new StreamDelta(null, 'assistant', null, new Usage($input, 0, $input), $provider);
+            return new StreamDelta(
+                null, 'assistant', null, new Usage($input, 0, $input, $read, $write), $provider
+            );
         }
 
         if ($type === 'message_delta') {
             $usage = isset($data['usage']) && is_array($data['usage']) ? $data['usage'] : [];
             $output = (int) ($usage['output_tokens'] ?? 0);
             $stopReason = isset($data['delta']['stop_reason']) ? (string) $data['delta']['stop_reason'] : null;
+            $read = (int) ($usage['cache_read_input_tokens'] ?? 0);
+            $write = (int) ($usage['cache_creation_input_tokens'] ?? 0);
 
             return new StreamDelta(
                 null, null, self::normalizeStopReason($stopReason),
-                new Usage(0, $output, $output), $provider
+                new Usage(0, $output, $output, $read, $write), $provider
             );
         }
 

@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.17.0] - 2026-12-04
+
+### Added — Prompt Caching（提示词缓存）
+
+- `Usage` 追加统一缓存指标（追加式，不影响现有代码）：`cachedTokens`（缓存命中，OpenAI `prompt_tokens_details.cached_tokens` / DeepSeek `prompt_cache_hit_tokens` / Anthropic `cache_read_input_tokens` 三家归一）与 `cacheWriteTokens`（Anthropic `cache_creation_input_tokens`，自动缓存协议恒为 0）；`hasCacheMetrics()` 助手。流式 usage（OpenAI 尾 delta / Anthropic `message_start`、`message_delta`）同样携带缓存字段。
+- `Message::cachedSystem()`：system 提示词打缓存断点标记。AnthropicProvider 映射为 `cache_control: {"type": "ephemeral"}` 文本块；普通 `Message::system()` 的 wire 形态不变；多个 system 消息合并为一个断点块；structured output 的 JSON 指令自动追加在断点之后（不污染缓存键）。OpenAI 兼容协议忽略该标记（自动缓存只认稳定前缀），wire 请求零变化。
+- 新增 `docs/prompt-caching.md`（三家协议行为差异、稳定前缀最佳实践、统一指标、两套计费口径公式、写入成本回本分析）；新增离线示例 `examples/prompt-caching.php`（Mock 演示指标读取 + 断点映射 + 折扣账单对比）。
+- 新增 `tests/PromptCachingTest.php` 12 个离线用例（三种 usage 格式解析、断点映射、断点外追加指令、OpenAI 形态不受影响、流式缓存指标）；全量 298 tests / 893 assertions，PHP 7.4 + 8.2 绿。
+
 ## [1.16.0] - 2026-12-04
 
 ### Added

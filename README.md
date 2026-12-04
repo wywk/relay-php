@@ -215,6 +215,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Agent tool loop** — `AgentRunner` executes the tools the model asks for and feeds results back until a final answer; guarded by `max_turns` + canonical-signature loop detection, tool exceptions are fed back instead of aborting, and every turn reuses retry/fallback/circuit-breaking. Multiple tools in one turn run concurrently by default (`parallel_tools` / `max_tool_concurrency`; real concurrency requires Promise-returning handlers).
+- **Prompt caching** — unified across three protocols: OpenAI/DeepSeek auto-caching needs zero config, Anthropic gets a `cache_control` breakpoint via `Message::cachedSystem()` (JSON-schema instructions are appended outside the breakpoint); `Usage::cachedTokens` / `cacheWriteTokens` normalize cache-hit and cache-write metrics, billed at roughly 1/10 the input price for long system prompts + RAG context.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Zero new dependencies; the existing caches stack on top.
 - **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency.
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
@@ -240,6 +241,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
 - [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection
+- [Prompt caching](./docs/prompt-caching.md) — prompt caching: breakpoints, unified cache metrics, discounted billing formulas
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -278,6 +280,7 @@ the environment; `context-trimming.php` is fully offline:
 | `chat-session.php` | Multi-turn chat: Conversation history + MessageWindow trimming + streaming replies |
 | `sse-endpoint.php` | Push model streaming to the browser (SSE endpoint, runs on `php -S`) |
 | `usage-cost.php` | Token collection across chat / stream / batch + cost-converted bill |
+| `prompt-caching.php` | offline: unified cache metrics across three protocols + Anthropic breakpoint mapping + discounted bill |
 | `tools.php` | Function calling loop |
 | `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
