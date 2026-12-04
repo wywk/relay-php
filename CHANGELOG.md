@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.14.0] - 2026-12-04
+
+### Added
+
+- Parallel tool execution in `AgentRunner`. Multiple tool calls in a single
+  model turn are now dispatched concurrently by default (`parallel_tools`,
+  default `true`) instead of one-by-one, cutting wall-clock time for
+  multi-tool turns. Results are fed back in the original call order regardless
+  of completion order, so tool_result ids and the `AgentResult` trace stay
+  aligned.
+  - New optional contract `Contracts/AsyncToolExecutor` (`executeAsync()`);
+    `ToolRegistry` implements it alongside `ToolExecutor`. A handler returning
+    a `PromiseInterface` joins the parallel batch; a plain return value is
+    wrapped in an already-resolved promise (still works, but sequential — PHP
+    has no fibers, so real concurrency needs non-blocking I/O in the handler).
+  - `max_tool_concurrency` (default `0` = unlimited) bounds simultaneous calls
+    via chunked dispatch. Rejected promises and thrown handlers become
+    `{"error":"..."}` results so one failing tool cannot abort the batch.
+  - Executors implementing only the synchronous `ToolExecutor` automatically
+    fall back to sequential execution — no changes required.
+  - Loop-detection signatures are counted before dispatch, so guard semantics
+    are identical in serial and parallel modes.
+- `tests/AgentRunnerTest.php`: 6 new offline cases (barrier proves all calls
+  are dispatched before the first wait; result-order alignment; rejection
+  degradation; forced serial mode; concurrency bound; direct async dispatch).
+  Full suite 259 tests / 778 assertions, PHP 7.4 + 8.2 green.
+- `examples/agent.php` demonstrates a Promise-returning handler. Docs:
+  `docs/agent.md` gains a parallel-execution chapter with the no-fibers caveat
+  and a corrected comparison table; both READMEs updated.
+
 ## [1.13.0] - 2026-12-04
 
 ### Added

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Relay\Agent;
 
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\Utils;
+use Relay\Contracts\AsyncToolExecutor;
 use Relay\Contracts\ToolExecutor;
 use Relay\DTO\AgentResult;
 use Relay\DTO\ChatRequest;
@@ -57,7 +60,9 @@ final class AgentRunner
     /**
      * @param list<string>          $chain
      * @param array<string, mixed>  $options  max_turns, max_repeats, throw_on_stop,
-     *                                        system, temperature, on_turn
+     *                                        system, temperature, on_turn,
+     *                                        parallel_tools (default true),
+     *                                        max_tool_concurrency (default 0 = unlimited)
      */
     public function __construct(
         Relay $relay,
@@ -170,6 +175,8 @@ final class AgentRunner
             // Append the assistant's own tool-call intent so the model sees it.
             $messages[] = Message::assistantWithToolCalls($response->toolCalls, $response->content);
 
+            // Count signatures before dispatch so guard semantics are identical
+            // in serial and parallel modes.
             $repeated = false;
             foreach ($response->toolCalls as $call) {
                 $signature = self::signature($call);
@@ -178,9 +185,20 @@ final class AgentRunner
                 if ($count >= $maxRepeats) {
                     $repeated = true;
                 }
+            }
 
+            $parallel = $this->executor instanceof AsyncToolExecutor
+                && ($this->options['parallel_tools'] ?? true);
+            $outputs = $parallel
+                ? $this->executeParallel($response->toolCalls)
+                : $this->executeSerial($response->toolCalls);
+
+            // Feed results back in the ORIGINAL call order, regardless of the
+            // order in which parallel handlers completed, so tool_result ids
+            // and the AgentResult trace stay aligned.
+            foreach ($response->toolCalls as $i => $call) {
                 $calls[] = $call;
-                $output = $this->executor->execute($call->name, $call->argumentsArray());
+                $output = $outputs[$i];
                 $results[] = $output;
                 $messages[] = Message::toolResult($call->id, $output);
             }
@@ -202,6 +220,68 @@ final class AgentRunner
         }
 
         return $result;
+    }
+
+    /**
+     * @param  list<ToolCall>  $toolCalls
+     * @return list<string> outputs aligned with the input calls
+     */
+    private function executeSerial(array $toolCalls): array
+    {
+        $outputs = [];
+        foreach ($toolCalls as $call) {
+            $outputs[] = $this->executor->execute($call->name, $call->argumentsArray());
+        }
+
+        return $outputs;
+    }
+
+    /**
+     * Dispatch a turn's tool calls concurrently, optionally in bounded chunks.
+     *
+     * Utils::settle() never throws on a rejected promise: each rejection is
+     * converted to an error string, so one failing tool cannot abort the batch
+     * or the agent loop. Results are returned at the original call indexes.
+     *
+     * @param  list<ToolCall>  $toolCalls
+     * @return list<string> outputs aligned with the input calls
+     */
+    private function executeParallel(array $toolCalls): array
+    {
+        /** @var AsyncToolExecutor $executor */
+        $executor = $this->executor;
+        $limit = $this->optionInt('max_tool_concurrency', 0, 0);
+        $chunks = $limit > 0 ? array_chunk($toolCalls, $limit) : [$toolCalls];
+
+        $outputs = [];
+        foreach ($chunks as $chunk) {
+            $promises = [];
+            foreach ($chunk as $call) {
+                try {
+                    $promises[] = $executor->executeAsync($call->name, $call->argumentsArray());
+                } catch (\Throwable $e) {
+                    // A synchronous throw from executeAsync is treated like a
+                    // rejected call: keep the batch alive with an error result.
+                    $promises[] = Create::promiseFor(ToolRegistry::error(sprintf(
+                        'Tool "%s" failed: %s',
+                        $call->name,
+                        $e->getMessage()
+                    )));
+                }
+            }
+
+            foreach (Utils::settle($promises)->wait() as $state) {
+                if ($state['state'] === 'fulfilled') {
+                    $outputs[] = (string) $state['value'];
+                } else {
+                    $reason = $state['reason'];
+                    $message = $reason instanceof \Throwable ? $reason->getMessage() : 'unknown error';
+                    $outputs[] = ToolRegistry::error($message);
+                }
+            }
+        }
+
+        return $outputs;
     }
 
     /**

@@ -8,10 +8,15 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\Promise;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Response;
 use PHPUnit\Framework\TestCase;
 use Relay\Agent\AgentRunner;
 use Relay\Agent\ToolRegistry;
+use Relay\Contracts\AsyncToolExecutor;
+use Relay\Contracts\ToolExecutor;
 use Relay\DTO\AgentResult;
 use Relay\DTO\Tool;
 use Relay\Exceptions\AgentLoopException;
@@ -271,6 +276,159 @@ final class AgentRunnerTest extends TestCase
         self::assertSame(0, $registry->count());
     }
 
+    public function testParallelToolsAreAllDispatchedBeforeFirstWait(): void
+    {
+        // Barrier executor: the first resolved promise records how many calls
+        // had already been dispatched. In serial mode only 1 would be present;
+        // in parallel mode all 3 are dispatched before any wait() resolves.
+        $gate = new \ArrayObject(['dispatched' => 0, 'firstWaitCount' => 0]);
+        $executor = new BarrierExecutor($gate);
+        $mock = new MockHandler([
+            $this->toolCallResponse([
+                ['id' => 'c1', 'name' => 'tool_a', 'arguments' => '{}'],
+                ['id' => 'c2', 'name' => 'tool_b', 'arguments' => '{}'],
+                ['id' => 'c3', 'name' => 'tool_c', 'arguments' => '{}'],
+            ]),
+            $this->chatResponse('ok'),
+        ]);
+        $runner = $this->runner($mock, null, [], $executor);
+
+        $result = $runner->run('并行测试');
+
+        self::assertTrue($result->reachedAnswer());
+        self::assertSame(3, $gate['dispatched'], 'all three tools must be dispatched');
+        self::assertSame(3, $gate['firstWaitCount'], 'all three must be dispatched before the first wait resolves');
+        self::assertSame(['tool_a', 'tool_b', 'tool_c'], array_map(static function ($c) { return $c->name; }, $result->toolCalls));
+    }
+
+    public function testParallelResultsAreFedBackInOriginalOrder(): void
+    {
+        // Handlers complete out of order (A is slowest), but results must be
+        // aligned with the original call order.
+        $executor = new ToolRegistry();
+        $executor->register(new Tool('slow', 'Slow', ['type' => 'object']), static function (): PromiseInterface {
+            $p = new Promise();
+            $p->resolve('SLOW');
+
+            return $p;
+        });
+        $executor->register(new Tool('fast', 'Fast', ['type' => 'object']), static function (): PromiseInterface {
+            return Create::promiseFor('FAST');
+        });
+        $executor->register(new Tool('mid', 'Mid', ['type' => 'object']), static function (): PromiseInterface {
+            return Create::promiseFor('MID');
+        });
+
+        $mock = new MockHandler([
+            $this->toolCallResponse([
+                ['id' => 'c1', 'name' => 'slow', 'arguments' => '{}'],
+                ['id' => 'c2', 'name' => 'fast', 'arguments' => '{}'],
+                ['id' => 'c3', 'name' => 'mid', 'arguments' => '{}'],
+            ]),
+            $this->chatResponse('ok'),
+        ]);
+        $runner = $this->runner($mock, null, [], $executor);
+
+        $result = $runner->run('乱序完成');
+
+        self::assertSame(['SLOW', 'FAST', 'MID'], $result->toolResults);
+        self::assertSame('c1', $result->messages[2]->toolCallId);
+        self::assertSame('c2', $result->messages[3]->toolCallId);
+        self::assertSame('c3', $result->messages[4]->toolCallId);
+    }
+
+    public function testParallelHandlerRejectionBecomesErrorWithoutAbortingBatch(): void
+    {
+        $executor = new ToolRegistry();
+        $executor->register(new Tool('good', 'Good', ['type' => 'object']), static function (): PromiseInterface {
+            return Create::promiseFor('OK');
+        });
+        $executor->register(new Tool('bad', 'Bad', ['type' => 'object']), static function (): PromiseInterface {
+            return Create::rejectionFor(new \RuntimeException('rejected boom'));
+        });
+
+        $mock = new MockHandler([
+            $this->toolCallResponse([
+                ['id' => 'c1', 'name' => 'good', 'arguments' => '{}'],
+                ['id' => 'c2', 'name' => 'bad', 'arguments' => '{}'],
+            ]),
+            $this->chatResponse('ok'),
+        ]);
+        $runner = $this->runner($mock, null, [], $executor);
+
+        $result = $runner->run('一个失败');
+
+        self::assertTrue($result->reachedAnswer());
+        self::assertSame('OK', $result->toolResults[0]);
+        self::assertStringContainsString('rejected boom', $result->toolResults[1]);
+        self::assertStringContainsString('error', $result->toolResults[1]);
+    }
+
+    public function testParallelCanBeDisabledToForceSequential(): void
+    {
+        $gate = new \ArrayObject(['dispatched' => 0, 'firstWaitCount' => 0]);
+        $executor = new BarrierExecutor($gate);
+        $mock = new MockHandler([
+            $this->toolCallResponse([
+                ['id' => 'c1', 'name' => 'tool_a', 'arguments' => '{}'],
+                ['id' => 'c2', 'name' => 'tool_b', 'arguments' => '{}'],
+            ]),
+            $this->chatResponse('ok'),
+        ]);
+        $runner = $this->runner($mock, null, ['parallel_tools' => false], $executor);
+
+        $result = $runner->run('强制串行');
+
+        self::assertTrue($result->reachedAnswer());
+        // Sequential path calls execute(), not executeAsync(), so no promises
+        // were dispatched through the barrier at all.
+        self::assertSame(0, $gate['dispatched']);
+        self::assertSame(['TOOL_A', 'TOOL_B'], $result->toolResults);
+    }
+
+    public function testMaxToolConcurrencyBoundsDispatch(): void
+    {
+        $gate = new \ArrayObject(['dispatched' => 0, 'firstWaitCount' => 0]);
+        $executor = new BarrierExecutor($gate);
+        $mock = new MockHandler([
+            $this->toolCallResponse([
+                ['id' => 'c1', 'name' => 'tool_a', 'arguments' => '{}'],
+                ['id' => 'c2', 'name' => 'tool_b', 'arguments' => '{}'],
+                ['id' => 'c3', 'name' => 'tool_c', 'arguments' => '{}'],
+            ]),
+            $this->chatResponse('ok'),
+        ]);
+        $runner = $this->runner($mock, null, ['max_tool_concurrency' => 1], $executor);
+
+        $result = $runner->run('限流');
+
+        self::assertTrue($result->reachedAnswer());
+        self::assertSame(3, $gate['dispatched']);
+        // With concurrency=1, the first wait resolves while only 1 is dispatched.
+        self::assertSame(1, $gate['firstWaitCount']);
+    }
+
+    public function testParallelToolRegistryExecuteAsyncDirectDispatch(): void
+    {
+        $registry = new ToolRegistry();
+        $registry->register($this->weatherTool(), static function (array $args): string {
+            return $args['city'].':晴';
+        });
+
+        $sync = $registry->executeAsync('get_weather', ['city' => '北京']);
+        self::assertInstanceOf(PromiseInterface::class, $sync);
+        self::assertSame('北京:晴', $sync->wait());
+
+        $promised = new ToolRegistry();
+        $promised->register($this->weatherTool(), static function (array $args): PromiseInterface {
+            return Create::promiseFor('async:'.$args['city']);
+        });
+        self::assertSame('async:上海', $promised->executeAsync('get_weather', ['city' => '上海'])->wait());
+
+        $missing = $registry->executeAsync('nope', []);
+        self::assertStringContainsString('error', (string) $missing->wait());
+    }
+
     public function testAgentRunnerRequiresNonEmptyChainAndModel(): void
     {
         $relay = new Relay(2, 300);
@@ -304,7 +462,7 @@ final class AgentRunnerTest extends TestCase
      * @param \ArrayObject<int, mixed>|null $history
      * @param array<string, mixed>         $options
      */
-    private function runner(MockHandler $mock, ?\ArrayObject $history = null, array $options = []): AgentRunner
+    private function runner(MockHandler $mock, ?\ArrayObject $history = null, array $options = [], ?ToolExecutor $executor = null): AgentRunner
     {
         $stack = HandlerStack::create($mock);
         if ($history !== null) {
@@ -315,7 +473,7 @@ final class AgentRunnerTest extends TestCase
             new \Relay\Providers\OpenAICompatibleProvider('deepseek', 'sk-test', 'https://api.deepseek.com/v1', $client)
         );
 
-        return new AgentRunner($relay, ['deepseek'], 'deepseek-chat', null, $options);
+        return new AgentRunner($relay, ['deepseek'], 'deepseek-chat', $executor, $options);
     }
 
     /**
@@ -376,5 +534,45 @@ final class AgentRunnerTest extends TestCase
         $data = json_decode((string) $transaction['request']->getBody(), true);
 
         return is_array($data) ? $data : [];
+    }
+}
+
+/**
+ * Test double that proves dispatch/wait ordering. Each executeAsync increments
+ * a shared counter and returns a deferred promise; the FIRST promise's waitFn
+ * records how many calls had been dispatched at that point. If calls were made
+ * serially only one would be present; if parallel, all calls are present.
+ */
+final class BarrierExecutor implements AsyncToolExecutor, ToolExecutor
+{
+    /** @var \ArrayObject<string, int> */
+    private \ArrayObject $gate;
+
+    public function __construct(\ArrayObject $gate)
+    {
+        $this->gate = $gate;
+    }
+
+    public function executeAsync(string $name, array $arguments): PromiseInterface
+    {
+        $gate = $this->gate;
+        $gate['dispatched'] = $gate['dispatched'] + 1;
+
+        // Delay resolution into wait(): this is where ordering is observable.
+        // Guzzle invokes the constructor waitFn lazily on wait().
+        $promise = null;
+        $promise = new Promise(static function () use (&$promise, $name, $gate): void {
+            if ($gate['firstWaitCount'] === 0) {
+                $gate['firstWaitCount'] = $gate['dispatched'];
+            }
+            $promise->resolve(strtoupper($name));
+        });
+
+        return $promise;
+    }
+
+    public function execute(string $name, array $arguments): string
+    {
+        return strtoupper($name);
     }
 }

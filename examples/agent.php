@@ -18,6 +18,8 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Response;
 use Relay\Agent\AgentRunner;
 use Relay\DTO\Tool;
@@ -100,8 +102,16 @@ $agent = new AgentRunner($relay, ['deepseek'], 'deepseek-chat', null, [
 ]);
 
 // 4. Register handlers — your code does the real work; Relay never executes tools itself.
-$agent->register($weather, static function (array $args): string {
-    return json_encode(['city' => $args['city'] ?? 'unknown', 'temp' => '28C', 'condition' => 'sunny'], JSON_UNESCAPED_UNICODE);
+// A handler may return a PromiseInterface to join parallel execution of this
+// turn's tool calls. Here Create::promiseFor() is used to stay offline; in real
+// code return $client->getAsync(...) (or any deferred I/O) for actual concurrency.
+// PHP has no fibers: wrapping a blocking handler in a promise does NOT make it
+// parallel — the I/O itself must be non-blocking.
+$agent->register($weather, static function (array $args): PromiseInterface {
+    return Create::promiseFor(json_encode(
+        ['city' => $args['city'] ?? 'unknown', 'temp' => '28C', 'condition' => 'sunny'],
+        JSON_UNESCAPED_UNICODE
+    ));
 });
 $agent->register($time, static function (array $args): string {
     return json_encode(['local_time' => '14:30'], JSON_UNESCAPED_UNICODE);
@@ -138,4 +148,6 @@ $loopAgent->register($time, static function (array $args): string {
 $loopResult = $loopAgent->run('一直问时间');
 echo 'loop detection -> stop_reason='.$loopResult->stopReason.', turns='.$loopResult->turns.', calls='.count($loopResult->toolCalls).PHP_EOL;
 
-echo "\n提示：生产用法见 docs/agent.md；换成真实 provider 只需 AI::preset(...)->agent() 并 register 你的工具。\n";
+echo "\n并行说明：同一轮的多个工具默认并发执行（get_weather 用了 Promise handler）。\n";
+echo "用 ['parallel_tools' => false] 可关闭；用 max_tool_concurrency 限制同时发起的数量。\n";
+echo "提示：生产用法见 docs/agent.md；换成真实 provider 只需 AI::preset(...)->agent() 并 register 你的工具。\n";

@@ -70,6 +70,42 @@ final class ContainerExecutor implements ToolExecutor
 $runner = new AgentRunner($ai->relay(), $ai->chainNames(), $ai->model(), new ContainerExecutor());
 ```
 
+## 并行执行（v1.14.0）
+
+模型经常在**一轮里返回多个 tool_call**（例如"查天气 + 查时间 + 查股价"）。
+默认情况下 `AgentRunner` 会把这一轮的工具调用**并发发起**，而不是逐个等待：
+
+```php
+$agent = $ai->agent([
+    'parallel_tools'       => true,  // 默认
+    'max_tool_concurrency' => 4,     // 0 = 不限；这里最多同时 4 个
+]);
+```
+
+**关键前提：PHP 没有 Fiber，同步 handler 无论怎么包 Promise 都不会真的并行。**
+要获得真正的并发，handler 本身必须是非阻塞的——返回 `GuzzleHttp\Promise\PromiseInterface`，
+内部用异步 I/O（如 Guzzle 的 `getAsync()` / 基于事件循环的客户端）：
+
+```php
+use GuzzleHttp\Promise\PromiseInterface;
+
+$agent->register($weather, static function (array $args): PromiseInterface {
+    return $http->getAsync('/weather?city='.$args['city'])
+        ->then(static function ($response): string {
+            return (string) $response->getBody();
+        });
+});
+```
+
+- 返回普通值的 handler 也会被包装成已完成的 Promise，照常工作——只是仍然顺序执行。**这不是 bug，是 PHP 的语言限制**。
+- `ToolRegistry` 同时实现了 `ToolExecutor` 与新的 `Relay\Contracts\AsyncToolExecutor` 契约；
+  自定义 executor 只需实现 `AsyncToolExecutor::executeAsync()` 即可参与并发。
+- 只实现了同步 `ToolExecutor` 的自定义 executor 会自动退回串行，零改动兼容。
+- **结果按原始 tool_call 顺序回填**，与完成先后无关；`tool_result` 的 id 和 `AgentResult::$toolResults` 始终对齐调用顺序。
+- **单个工具失败不拖垮整批**：Promise 被 reject 或 handler 抛错都会转成 `{"error":"..."}` 回填，循环继续，与串行模式的错误语义一致。
+- `parallel_tools => false` 可强制串行（排查问题或工具间有依赖时）。
+- 自定义 executor 实现 `AsyncToolExecutor` 时，`executeAsync()` 抛出的同步异常同样被转成错误结果，不会中断批次。
+
 ## 护栏与停止原因
 
 | 配置键 | 默认值 | 作用 |
@@ -80,6 +116,8 @@ $runner = new AgentRunner($ai->relay(), $ai->chainNames(), $ai->model(), new Con
 | `system` | — | 自动作为 system 消息插到历史最前 |
 | `temperature` | — | 每轮请求的 temperature |
 | `on_turn` | — | `fn(int $turn, ChatResponse $response)`，每轮回调，适合打日志/统计 token |
+| `parallel_tools` | `true` | 同一轮多个工具调用是否并发执行（需 executor 支持，见下） |
+| `max_tool_concurrency` | `0` | 同时发起的工具数上限；`0` 表示不限制 |
 
 `AgentResult` 字段：
 
@@ -129,7 +167,7 @@ $result = $agent->run('再帮我查上海', [
 | | 手动 `Relay::chat()` | `AgentRunner` |
 | --- | --- | --- |
 | 循环 | 自己拼消息、自己再调用 | 框架自动跑到最终答案 |
-| 多工具调用 | 逐个手写 | 一轮内多个调用自动并行执行 |
+| 多工具调用 | 逐个手写 | 一轮内多个调用并发执行（handler 返回 Promise 时真并发，见上） |
 | 工具异常 | 要自己决定如何回填 | 自动转成错误结果回填 |
 | 循环保护 | 无（易死循环烧钱） | `max_turns` + `max_repeats` 双护栏 |
 | 可靠性 | 完全由你控制 | 每轮复用 Relay 重试/降级/熔断/中间件 |

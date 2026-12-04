@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Relay\Agent;
 
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Promise\PromiseInterface;
+use Relay\Contracts\AsyncToolExecutor;
 use Relay\Contracts\ToolExecutor;
 use Relay\DTO\Tool;
 use Relay\DTO\ToolCall;
@@ -16,8 +19,12 @@ use Relay\DTO\ToolCall;
  * anything JSON-encodable) that is fed back to the model. Exceptions thrown
  * by a handler are caught here and returned as a JSON error payload so the
  * loop can continue — the model can then correct its call or give up.
+ *
+ * Also implements AsyncToolExecutor: a handler may return a PromiseInterface
+ * to take part in parallel execution. A plain return value is wrapped in an
+ * already-resolved promise, so the same registry works in both modes.
  */
-final class ToolRegistry implements ToolExecutor
+final class ToolRegistry implements ToolExecutor, AsyncToolExecutor
 {
     /** @var array<string, Tool> */
     private array $tools = [];
@@ -80,13 +87,53 @@ final class ToolRegistry implements ToolExecutor
             return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
         }
 
-        if (is_string($value)) {
-            return $value;
+        if ($value instanceof PromiseInterface) {
+            // Synchronous path with an async handler: block and normalise.
+            try {
+                $value = $value->wait();
+            } catch (\Throwable $e) {
+                return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
+            }
         }
 
-        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        return self::stringify($value);
+    }
 
-        return $encoded === false ? self::error('Tool result is not JSON-encodable.') : $encoded;
+    /**
+     * Async dispatch for parallel execution. A handler returning a promise is
+     * used as-is (its resolved value normalised, rejection turned into an
+     * error string); a plain return value becomes an already-resolved promise.
+     * Unknown tools and thrown exceptions never reject — they resolve to an
+     * error payload, so one bad tool cannot abort the whole batch.
+     */
+    public function executeAsync(string $name, array $arguments): PromiseInterface
+    {
+        if (! isset($this->handlers[$name])) {
+            return Create::promiseFor(self::error(sprintf(
+                'Unknown tool "%s". Available: %s',
+                $name,
+                implode(', ', array_keys($this->handlers)) ?: '(none)'
+            )));
+        }
+
+        try {
+            $value = ($this->handlers[$name])($arguments);
+        } catch (\Throwable $e) {
+            return Create::promiseFor(self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage())));
+        }
+
+        if ($value instanceof PromiseInterface) {
+            return $value->then(
+                static function ($resolved) {
+                    return self::stringify($resolved);
+                },
+                static function (\Throwable $e) use ($name) {
+                    return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
+                }
+            );
+        }
+
+        return Create::promiseFor(self::stringify($value));
     }
 
     /**
@@ -97,7 +144,21 @@ final class ToolRegistry implements ToolExecutor
         return $this->execute($call->name, $call->argumentsArray());
     }
 
-    private static function error(string $message): string
+    /**
+     * @param mixed $value
+     */
+    private static function stringify($value): string
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        return $encoded === false ? self::error('Tool result is not JSON-encodable.') : $encoded;
+    }
+
+    public static function error(string $message): string
     {
         $encoded = json_encode(['error' => $message], JSON_UNESCAPED_UNICODE);
 
