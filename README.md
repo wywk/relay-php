@@ -5,6 +5,7 @@
 <p align="center"><a href="./.github/architecture.svg"><img src="./.github/architecture.svg" alt="Relay architecture at a glance" width="760"></a></p>
 
 [![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/wywk/relay-php/graph/badge.svg)](https://app.codecov.io/gh/wywk/relay-php)
 [![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
 [![Total Downloads](https://img.shields.io/packagist/dt/relay-php/relay)](https://packagist.org/packages/relay-php/relay/stats)
 [![PHP](https://img.shields.io/packagist/dependency-v/relay-php/relay/php)](https://packagist.org/packages/relay-php/relay)

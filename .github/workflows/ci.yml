@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write   # Codecov OIDC upload (no token secret needed for public repos)
 
 jobs:
   tests:
@@ -51,5 +50,6 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           files: ./clover.xml
-          use_oidc: true
+          token: ${{ secrets.CODECOV_TOKEN }}
+          verbose: true
           fail_ci_if_error: false
