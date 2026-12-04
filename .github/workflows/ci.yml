@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  id-token: write   # Codecov OIDC upload (no token secret needed for public repos)
+
 jobs:
   tests:
     name: PHP ${{ matrix.php }}
@@ -12,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['7.4', '8.0', '8.1', '8.2', '8.3']
+        php: ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5']
 
     steps:
       - name: Checkout
@@ -22,7 +26,7 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          coverage: none
+          coverage: ${{ matrix.php == '8.3' && 'pcov' || 'none' }}
           tools: composer:v2
 
       - name: Validate composer.json
@@ -32,4 +36,20 @@ jobs:
         run: composer install --prefer-dist --no-interaction --no-progress
 
       - name: Run tests
-        run: composer test
+        run: |
+          if [ "${{ matrix.php }}" = "8.3" ]; then
+            vendor/bin/phpunit --coverage-clover=clover.xml --coverage-filter=src
+          else
+            composer test
+          fi
+
+      - name: Check documentation links
+        run: composer check:docs
+
+      - name: Upload coverage to Codecov
+        if: matrix.php == '8.3'
+        uses: codecov/codecov-action@v5
+        with:
+          files: ./clover.xml
+          use_oidc: true
+          fail_ci_if_error: false

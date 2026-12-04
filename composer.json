@@ -34,7 +34,8 @@
         }
     },
     "scripts": {
-        "test": "phpunit"
+        "test": "phpunit",
+        "check:docs": "php tools/check-doc-links.php"
     },
     "config": {
         "sort-packages": true

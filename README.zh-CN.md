@@ -2,6 +2,8 @@
 
 <p align="center"><img src="./.github/social-preview.png" alt="Relay — PHP 框架无关 LLM 网关客户端" width="640"></p>
 
+<p align="center"><a href="./.github/architecture.svg"><img src="./.github/architecture.svg" alt="Relay 能力架构图" width="760"></a></p>
+
 [![CI](https://github.com/wywk/relay-php/actions/workflows/ci.yml/badge.svg)](https://github.com/wywk/relay-php/actions/workflows/ci.yml)
 [![Packagist Version](https://img.shields.io/packagist/v/relay-php/relay)](https://packagist.org/packages/relay-php/relay)
 [![Total Downloads](https://img.shields.io/packagist/dt/relay-php/relay)](https://packagist.org/packages/relay-php/relay/stats)

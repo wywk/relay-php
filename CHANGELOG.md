@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.13.0] - 2026-12-04
+
+### Added
+
+- CI code coverage: PHP 8.3 jobs now run PHPUnit with `pcov` and upload a
+  Clover report to Codecov via OIDC (no token secret required). Coverage is
+  scoped to `src/` via `--coverage-filter`, so the CLI works across PHPUnit
+  9/10/11 without version-specific XML.
+- CI matrix extended to PHP 8.4 and 8.5 (was 7.4–8.3), all green.
+- `composer check:docs` + `tools/check-doc-links.php`: a zero-dependency
+  documentation link checker that validates relative links in Markdown inline
+  links, image links, and HTML `src`/`href` attributes (135 links checked),
+  ignoring external URLs and code fences. Wired into CI on every PHP version.
+- `.github/architecture.svg`: a one-page capability map (entry → gateway core
+  → providers → RAG / Agent) embedded at the top of both READMEs.
+
 ## [1.12.0] - 2026-12-04
 
 ### Added
