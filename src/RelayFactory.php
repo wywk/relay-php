@@ -12,6 +12,7 @@ use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\VectorStore as VectorStoreContract;
 use Relay\Contracts\Provider as ProviderContract;
+use Relay\Contracts\Reranker as RerankerContract;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\Contracts\RetryStrategy;
 use Relay\Contracts\TextSplitter;
@@ -31,7 +32,10 @@ use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
 use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
+use Relay\Retrieval\CohereReranker;
+use Relay\Retrieval\KeywordReranker;
 use Relay\Retrieval\QueryNormalizer;
+use Relay\Retrieval\RerankingRetriever;
 use Relay\Retrieval\SemanticCachedRetriever;
 use Relay\Retrieval\TextLoader;
 use Relay\Retry\ExponentialRetryStrategy;
@@ -344,6 +348,93 @@ final class RelayFactory
         $store = self::buildVectorStore($config['vector_store'] ?? null);
 
         return new SemanticCachedRetriever($inner, $embedder, $store, $config);
+    }
+
+    /**
+     * Build a RerankingRetriever: over-fetch from the inner Retriever, re-score
+     * with a Reranker, return the best top_k in relevance order. Config shape:
+     * [
+     *     'inner'      => Retriever | callable(string $query, array $options): array,  (required)
+     *     'reranker'   => Reranker
+     *                     | ['type' => 'keyword']
+     *                     | ['type' => 'cohere', 'name' => 'cohere', 'api_key' => '...',
+     *                        'base_uri' => 'https://api.cohere.com/v2', 'model' => 'rerank-v3.5',
+     *                        'client' => ?ClientInterface],
+     *                     // defaults to the zero-dependency keyword reranker
+     *     'top_k'      => 5,
+     *     'over_fetch' => 4,             // recall top_k * over_fetch candidates first
+     *     'on_rerank_error' => ?callable(\Throwable $e),
+     * ]
+     *
+     * Wrap the returned instance in cachedRetriever()/semanticRetriever() so a
+     * cache hit skips the (often metered) rerank call entirely.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function rerankingRetriever(array $config): RerankingRetriever
+    {
+        if (isset($config['inner']) && $config['inner'] instanceof RetrieverContract) {
+            $inner = $config['inner'];
+        } elseif (isset($config['inner']) && is_callable($config['inner'])) {
+            $inner = new ClosureRetriever($config['inner']);
+        } else {
+            throw new RelayException(
+                'Relay config error: reranking_retriever requires "inner" (a Retriever or a callable).'
+            );
+        }
+
+        return new RerankingRetriever($inner, self::buildReranker($config['reranker'] ?? null), $config);
+    }
+
+    /**
+     * @param mixed $spec
+     */
+    private static function buildReranker($spec): RerankerContract
+    {
+        if ($spec instanceof RerankerContract) {
+            return $spec;
+        }
+
+        if ($spec === null || (is_array($spec) && strtolower((string) ($spec['type'] ?? 'keyword')) === 'keyword')) {
+            return new KeywordReranker();
+        }
+
+        if (is_array($spec)) {
+            $type = isset($spec['type']) ? strtolower((string) $spec['type']) : 'keyword';
+            if ($type === 'cohere') {
+                foreach (['api_key', 'base_uri', 'model'] as $required) {
+                    if (! isset($spec[$required]) || ! is_string($spec[$required]) || trim($spec[$required]) === '') {
+                        throw new RelayException(
+                            sprintf('Relay config error: cohere reranker requires a non-empty "%s".', $required)
+                        );
+                    }
+                }
+
+                $client = isset($spec['client']) && $spec['client'] instanceof ClientInterface
+                    ? $spec['client']
+                    : new Client([
+                        'base_uri' => $spec['base_uri'],
+                        'timeout' => isset($spec['timeout']) ? (float) $spec['timeout'] : 30.0,
+                    ]);
+
+                return new CohereReranker(
+                    isset($spec['name']) ? (string) $spec['name'] : 'cohere',
+                    $spec['api_key'],
+                    $spec['base_uri'],
+                    $spec['model'],
+                    $client
+                );
+            }
+
+            throw new RelayException(sprintf(
+                'Relay config error: unknown reranker type "%s" (expected "cohere" or "keyword").',
+                $type
+            ));
+        }
+
+        throw new RelayException(
+            'Relay config error: reranker must be a Reranker, a config array, or null (keyword fallback).'
+        );
     }
 
     /**

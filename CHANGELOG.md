@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.15.0] - 2026-12-04
+
+### Added
+
+- Rerank re-scoring for RAG. A new `Retriever` decorator
+  (`RerankingRetriever`) over-fetches candidates (`top_k × over_fetch`, default
+  `5 × 4`), re-scores them, and returns the most relevant `top_k` in relevance
+  order — lifting the precision of the chunks fed into the prompt without
+  changing `KnowledgeBase`, `AI`, or any vector store.
+  - New `Contracts/Reranker` contract plus two implementations:
+    `CohereReranker` talks to any `{model, query, documents, top_n}` /rerank
+    endpoint (Cohere rerank-v3.5, SiliconFlow bge-reranker, Baidu, DashScope,
+    self-hosted) via Guzzle and the existing exception hierarchy — no third-party SDK;
+    `KeywordReranker` is a zero-dependency local fallback (keyword coverage +
+    frequency, no mbstring, offline-testable).
+  - Result rows keep every field (`id`/`text`/`metadata` pass through); the new
+    relevance replaces `score` and the original vector similarity is preserved
+    as `metadata['vector_score']`.
+  - Graceful degradation: a reranker error, timeout or empty result is reported
+    via `on_rerank_error` and falls back to the original vector ranking — a
+    broken reranker never breaks question answering. `getStats()` exposes
+    `reranks`/`degraded`.
+  - `RelayFactory::rerankingRetriever()` builder and `config/relay.php` template.
+    Recommended chain wraps the decorator in `cachedRetriever()` so a cache hit
+    skips metered rerank calls entirely.
+- `tests/RerankTest.php`: 13 offline cases (request format, reordering, field
+  preservation, top_k cutting, over-fetch, degradation + hook, keyword scoring,
+  factory wiring). Full suite 272 tests, PHP 7.4 + 8.2 green.
+- Docs: `docs/rag/rerank.md` (principles, chain position, cost key, config,
+  endpoints, fallback, degradation), both READMEs, example `examples/rerank.php`.
+
 ## [1.14.0] - 2026-12-04
 
 ### Added

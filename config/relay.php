@@ -142,6 +142,25 @@ return [
     //     // 'on_semantic_error'=> function (\Throwable $e) {},
     // ],
 
+    // Reranking: over-fetch from a retriever, re-score with a reranker, keep
+    // the best top_k. Built with RelayFactory::rerankingRetriever(); see
+    // docs/rag/rerank.md. Wrap in cachedRetriever()/semanticRetriever() so a
+    // cache hit skips the (metered) rerank endpoint entirely.
+    // 'reranking_retriever' => [
+    //     'inner' => $kb->retriever(),       // Retriever or callable(query, options)
+    //     'reranker' => [                    // or ['type' => 'keyword'] (zero-dep local)
+    //         'type' => 'cohere',            // Cohere / SiliconFlow / Baidu / any compatible /rerank
+    //         'name' => 'cohere',
+    //         'api_key' => 'sk-...',
+    //         'base_uri' => 'https://api.cohere.com/v2',
+    //         'model' => 'rerank-v3.5',
+    //         // 'timeout' => 30,
+    //     ],
+    //     'top_k' => 5,
+    //     'over_fetch' => 4,                 // recall top_k * 4 candidates first
+    //     // 'on_rerank_error' => function (\Throwable $e) {},  // degrade to vector ranking
+    // ],
+
     // Knowledge base: documents -> chunks -> vectors -> grounded answers.
     // Built with RelayFactory::knowledgeBase(); see docs/rag/knowledge-base.md.
     // When set, AI::askWithContext() / answerWithContext() work out of the box.
