@@ -173,6 +173,16 @@ $r = $ai->answerWithContext('What is the return policy?');     // answer + cited
 
 **Tool calling**: protocol-neutral `Tool` / `ToolCall` DTOs, both protocols supported; complete loop in [docs/function-calling.md](./docs/function-calling.md) and [tools.php](./examples/tools.php).
 
+**Agent tool loop** (model calls tools → auto-execute → feed back → continue, with guard rails; full version in [agent.php](./examples/agent.php)):
+
+```php
+$agent = $ai->agent(['max_turns' => 8, 'max_repeats' => 3]);
+$agent->register($weatherTool, fn(array $args): string => 'Sunny 28C');
+$result = $agent->run('Weather in Beijing?');   // answer / stopReason / turns / toolCalls / usage
+```
+
+See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple tools, history).
+
 ## Production checklist
 
 - **Timeouts**: set `timeout` / `read_timeout` separately; raise `read_timeout` for streaming (see `streaming.php`)
@@ -202,6 +212,7 @@ $r = $ai->answerWithContext('What is the return policy?');     // answer + cited
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
+- **Agent tool loop** — `AgentRunner` executes the tools the model asks for and feeds results back until a final answer; guarded by `max_turns` + canonical-signature loop detection, tool exceptions are fed back instead of aborting, and every turn reuses retry/fallback/circuit-breaking.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Zero new dependencies; the existing caches stack on top.
 - **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency.
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
@@ -224,6 +235,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
+- [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -238,7 +250,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 21 scripts covering every major feature
+- [Runnable examples](./examples/) — 22 scripts covering every major feature
 
 ## Development
 
@@ -261,6 +273,7 @@ the environment; `context-trimming.php` is fully offline:
 | `sse-endpoint.php` | Push model streaming to the browser (SSE endpoint, runs on `php -S`) |
 | `usage-cost.php` | Token collection across chat / stream / batch + cost-converted bill |
 | `tools.php` | Function calling loop |
+| `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `structured-output.php` | JSON Schema constrained output via `chatJson()` |

@@ -11,10 +11,11 @@
 5. [流式输出](#流式输出)
 6. [结构化输出](#结构化输出)
 7. [工具调用（Function calling）](#工具调用function-calling)
-8. [知识库问答（RAG）](#知识库问答rag)
-9. [生产级配置](#生产级配置)
-10. [框架集成](#框架集成)
-11. [常见问题排查](#常见问题排查)
+8. [Agent 工具循环](#agent-工具循环)
+9. [知识库问答（RAG）](#知识库问答rag)
+10. [生产级配置](#生产级配置)
+11. [框架集成](#框架集成)
+12. [常见问题排查](#常见问题排查)
 
 ## 安装
 
@@ -184,6 +185,29 @@ $result = $relay->chat(['deepseek'], new ChatRequest(
 
 echo $result->content;
 ```
+
+## Agent 工具循环
+
+上面是手动两轮。想让框架自动跑"模型调工具 → 执行 → 回填 → 再调用"的完整循环，用 `AgentRunner`：
+
+```php
+use Relay\AI;
+use Relay\DTO\Tool;
+
+$ai = AI::preset('deepseek', getenv('DEEPSEEK_API_KEY'));
+$agent = $ai->agent(['max_turns' => 8, 'max_repeats' => 3]);
+$agent->register(
+    new Tool('get_weather', '查询天气', ['type' => 'object', 'properties' => ['city' => ['type' => 'string']]]),
+    fn(array $args): string => "{$args['city']} 晴 28°C"
+);
+
+$result = $agent->run('北京天气怎么样？');
+echo $result->answer;       // 最终回答
+echo $result->stopReason;   // answer | loop | max_turns
+```
+
+`max_turns` 限制模型调用轮数；`max_repeats` 检测相同工具调用反复出现（死循环）并停下。
+工具 handler 抛异常会自动转成错误结果回填给模型，不中断循环。完整配置与护栏说明见 [docs/agent.md](./agent.md)，离线示例 `examples/agent.php` 无需 API key 即可跑。
 
 ## 知识库问答（RAG）
 

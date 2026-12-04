@@ -167,6 +167,16 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 
 **工具调用**：`Tool` / `ToolCall` 协议中立 DTO，双协议支持，完整闭环见 [docs/function-calling.md](./docs/function-calling.md) 和 [tools.php](./examples/tools.php)。
 
+**Agent 工具循环**（模型调工具 → 自动执行 → 回填 → 继续，带护栏，完整版 [agent.php](./examples/agent.php)）：
+
+```php
+$agent = $ai->agent(['max_turns' => 8, 'max_repeats' => 3]);
+$agent->register($weatherTool, fn(array $args): string => "晴 28°C");
+$result = $agent->run('北京天气？');    // answer / stopReason / turns / toolCalls / usage
+```
+
+详见 [docs/agent.md](./docs/agent.md)（循环检测、异常回填、多工具、续接历史）。
+
 ## 生产上线清单
 
 - **超时**：`timeout` / `read_timeout` 分开设，流式调大 `read_timeout`（示例见 `streaming.php`）
@@ -196,6 +206,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
+- **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；零新增依赖，已有的检索缓存可以直接叠加。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
@@ -216,6 +227,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
+- [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
@@ -230,7 +242,7 @@ $r = $ai->answerWithContext('几天内可以退货？');            // 答案 + 
 
 **其他**
 
-- [可运行示例](./examples/) — 21 个覆盖全部主要功能的示例脚本
+- [可运行示例](./examples/) — 22 个覆盖全部主要功能的示例脚本
 
 ## 开发
 
@@ -252,6 +264,7 @@ composer test
 | `sse-endpoint.php` | 把模型流式输出推给浏览器（SSE 端点，`php -S` 可跑） |
 | `usage-cost.php` | 三种调用形态的 token 采集 + 成本换算账单 |
 | `tools.php` | Function calling 完整闭环 |
+| `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `structured-output.php` | `chatJson()` 的 JSON Schema 约束输出 |

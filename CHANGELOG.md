@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.12.0] - 2026-12-04
+
+### Added
+
+- Agent tool-use loop, closing the last gap between Relay and a full LLM
+  framework. New `AgentRunner` runs model -> execute tools -> feed results
+  back -> repeat until a final answer, reusing Relay's retry/fallback/circuit
+  breaker on every turn.
+  - `Contracts/ToolExecutor` and `Agent/ToolRegistry` (default dispatcher
+    binding `Tool` definitions to callables; unknown tools and handler
+    exceptions become JSON error results instead of aborting the loop).
+  - `DTO/AgentResult` (answer, stop reason, turns, tool calls/results, full
+    message trace, accumulated usage) and `Exceptions/AgentLoopException`
+    carrying the partial result when guard rails stop the run.
+  - Guard rails: `max_turns` (default 10) and `max_repeats` (default 3) with
+    canonical SHA-1 signatures over name + recursively sorted arguments, so
+    JSON key order cannot hide a repeated call; `throw_on_stop`, `system`,
+    `temperature`, `on_turn` options.
+  - `AI::agent()` builds a runner bound to the current relay chain/model.
+- `tests/AgentRunnerTest.php`: 13 offline cases (13 tests / 56 assertions in
+  isolation); `examples/agent.php`: fully offline multi-tool loop demo.
+- Docs: `docs/agent.md` (loop diagram, guard rails, error feedback, manual
+  vs automatic comparison); getting-started gains an Agent chapter; README
+  (zh + en) updated features, recipes, index and examples table.
+
 ## [1.11.0] - 2026-12-03
 
 ### Added

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Relay;
 
+use Relay\Agent\AgentRunner;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\DTO\BatchResult;
 use Relay\DTO\ChatRequest;
@@ -453,6 +454,27 @@ final class AI
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Build an AgentRunner bound to this AI's relay chain and model, with the
+     * tool-use loop handled for you (model -> execute tools -> feed back ->
+     * repeat until a final answer). Register tools on the returned runner:
+     *
+     *   $agent = $ai->agent(['max_turns' => 8]);
+     *   $agent->register($tool, fn(array $args): string => 'result');
+     *   echo $agent->run('北京天气怎么样')->answer;
+     *
+     * @param array<string, mixed> $options max_turns, max_repeats, throw_on_stop,
+     *                                       system, temperature, on_turn
+     */
+    public function agent(array $options = []): AgentRunner
+    {
+        if ($this->model === null || trim($this->model) === '') {
+            throw new RelayException('AI::agent() requires a model; configure "model" or pass it to make()/preset().');
+        }
+
+        return new AgentRunner($this->relay, $this->chain, $this->model, null, $options);
     }
 
     /**
