@@ -32,7 +32,9 @@ use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
 use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
+use Relay\Retrieval\BM25Index;
 use Relay\Retrieval\CohereReranker;
+use Relay\Retrieval\HybridRetriever;
 use Relay\Retrieval\KeywordReranker;
 use Relay\Retrieval\QueryNormalizer;
 use Relay\Retrieval\RerankingRetriever;
@@ -384,6 +386,64 @@ final class RelayFactory
         }
 
         return new RerankingRetriever($inner, self::buildReranker($config['reranker'] ?? null), $config);
+    }
+
+    /**
+     * Build a HybridRetriever: fuse a semantic Retriever with a BM25 keyword
+     * index via RRF. Config shape:
+     * [
+     *     'inner'      => Retriever | callable(string $query, array $options): array,  (required)
+     *                     the vector/semantic stage
+     *     'bm25'       => BM25Index,                    // prebuilt index, OR
+     *     'documents'  => KnowledgeBase | list<array{id, text, metadata, score?}>,
+     *                     // rows to build the BM25 index (a KnowledgeBase
+     *                     // contributes its ingested chunks with matching ids)
+     *     'top_k'      => 5,
+     *     'over_fetch' => 4,
+     *     'rrf_k'      => 60,
+     *     'vector_weight' => 1.0,
+     *     'bm25_weight'   => 1.0,
+     *     'bm25_options'  => ['k1' => 1.5, 'b' => 0.75],
+     *     'on_hybrid_error' => ?callable(\Throwable $e, string $stage),
+     * ]
+     *
+     * Either 'bm25' or 'documents' must be supplied. Wrap in cachedRetriever()
+     * to cache the fused result and skip both stages on a hit.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function hybridRetriever(array $config): HybridRetriever
+    {
+        if (isset($config['inner']) && $config['inner'] instanceof RetrieverContract) {
+            $vector = $config['inner'];
+        } elseif (isset($config['inner']) && is_callable($config['inner'])) {
+            $vector = new ClosureRetriever($config['inner']);
+        } else {
+            throw new RelayException(
+                'Relay config error: hybrid_retriever requires "inner" (a Retriever or a callable).'
+            );
+        }
+
+        if (isset($config['bm25']) && $config['bm25'] instanceof BM25Index) {
+            $bm25 = $config['bm25'];
+        } else {
+            $documents = $config['documents'] ?? null;
+            if ($documents instanceof KnowledgeBase) {
+                $rows = $documents->documents();
+            } elseif (is_array($documents)) {
+                $rows = array_values($documents);
+            } else {
+                throw new RelayException(
+                    'Relay config error: hybrid_retriever requires "bm25" (a BM25Index) or "documents" (rows or a KnowledgeBase).'
+                );
+            }
+            $bm25Options = isset($config['bm25_options']) && is_array($config['bm25_options'])
+                ? $config['bm25_options']
+                : [];
+            $bm25 = new BM25Index($rows, $bm25Options);
+        }
+
+        return new HybridRetriever($vector, $bm25, $config);
     }
 
     /**

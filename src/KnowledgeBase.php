@@ -40,6 +40,14 @@ final class KnowledgeBase
     /** @var float */
     private float $minScore;
 
+    /**
+     * Standard retrieval rows retained for BM25 / hybrid indexing. Ids match
+     * the vector store ids so RRF can dedupe by id across both stages.
+     *
+     * @var list<array{id: string, score: float, text: string, metadata: array<string, mixed>}>
+     */
+    private array $documentRows = [];
+
     public function __construct(
         EmbeddingProvider $embedder,
         VectorStore $store,
@@ -102,8 +110,9 @@ final class KnowledgeBase
                 ? (int) $chunk->metadata['chunk_index']
                 : $i;
 
+            $id = sha1($this->index.'|'.$source.'|'.$chunkIndex);
             $this->store->upsert(
-                sha1($this->index.'|'.$source.'|'.$chunkIndex),
+                $id,
                 $vectors[$i],
                 [
                     'index' => $this->index,
@@ -111,6 +120,14 @@ final class KnowledgeBase
                     'metadata' => $chunk->metadata,
                 ]
             );
+
+            // Retain a keyword-indexable row with the same id for hybrid search.
+            $this->documentRows[$id] = [
+                'id' => $id,
+                'score' => 0.0,
+                'text' => $chunk->content,
+                'metadata' => $chunk->metadata,
+            ];
         }
 
         return count($chunks);
@@ -145,6 +162,19 @@ final class KnowledgeBase
             isset($options['min_score']) ? (float) $options['min_score'] : $this->minScore,
             $this->index
         );
+    }
+
+    /**
+     * Standard retrieval rows for every chunk ingested so far, keyed by the
+     * same id used in the vector store. Feed these to BM25Index (directly or
+     * via RelayFactory::hybridRetriever()) to build the keyword stage of a
+     * hybrid retriever. Rows use score 0.0 because BM25 recomputes it.
+     *
+     * @return list<array{id: string, score: float, text: string, metadata: array<string, mixed>}>
+     */
+    public function documents(): array
+    {
+        return array_values($this->documentRows);
     }
 
     public function index(): string

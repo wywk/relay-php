@@ -221,6 +221,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere.
 - **Semantic cache** — embed the query, reuse near-duplicate retrieval results from a vector store above a similarity threshold; Milvus REST v2 backend (auto-create collection) or zero-dependency in-memory store; options-isolated, TTL, stats, graceful degradation.
 - **Rerank** — second-stage re-scoring after vector recall: over-fetch candidates → re-score each → keep the most relevant top_k; Cohere-compatible `/rerank` endpoint (SiliconFlow / Baidu / self-hosted) or a zero-dependency keyword fallback; fields pass through unchanged, failures degrade to the original vector ranking, and wrapping it in the cache skips metered rerank calls.
+- **Hybrid search** — pure-PHP BM25 keyword index fused with vector semantics via RRF (rank-based, deduped by id); recovers exact tokens like order numbers, model IDs, numbers and proper nouns; configurable weights/top_k, graceful per-stage degradation, zero dependencies, no mbstring.
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -250,6 +251,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Embeddings](./docs/rag/embeddings.md) — generic provider for any OpenAI-compatible `/embeddings` endpoint
 - [Semantic cache](./docs/rag/semantic-cache.md) — similarity-based caching with Milvus / in-memory stores
 - [Rerank](./docs/rag/rerank.md) — second-stage re-scoring after recall (Cohere-compatible endpoint / zero-dependency keyword fallback)
+- [Hybrid search](./docs/rag/hybrid-search.md) — BM25 keywords + vector semantics fused by RRF, for order numbers / model IDs / proper nouns
 - [Milvus deployment](./docs/rag/milvus-deployment.md) — Docker Compose / Helm / Zilliz Cloud, REST v2, auth, dimensions
 
 **Other**
@@ -289,6 +291,7 @@ the environment; `context-trimming.php` is fully offline:
 | `embeddings.php` | generic embedding provider + cosine similarity (fully offline) |
 | `semantic-cache.php` | semantic cache with in-memory vector store (fully offline) |
 | `rerank.php` | two-stage re-scoring: keyword fallback + Cohere-compatible endpoint (mocked, fully offline) |
+| `hybrid-search.php` | vector vs BM25 vs RRF fusion side-by-side (order-number recall, fully offline) |
 | `milvus-config.php` | complete Milvus config: all keys, knowledge base, semantic cache, framework shapes (preview only, no network) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
 

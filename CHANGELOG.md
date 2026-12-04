@@ -5,6 +5,36 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.16.0] - 2026-12-04
+
+### Added
+
+- Hybrid search: fuse semantic retrieval with BM25 keyword matching for the
+  exact-token cases vectors miss (order numbers, model IDs, numbers, rare
+  proper nouns). All pure PHP — no third-party deps, no mbstring.
+  - New `Retrieval/BM25Index`: Okapi BM25 inverted index over standard result
+    rows, with `add()` (id-based replace), `search(query, topK)` and `count()`.
+    Tokenizes Han characters + ASCII words/numbers without mbstring.
+  - New `Retrieval/HybridRetriever` (Retriever decorator): runs a vector
+    Retriever and the BM25 index, fuses both ranked lists with Reciprocal Rank
+    Fusion (RRF, `rank`-based so incomparable score scales need no
+    normalization), dedupes by id, and exposes configurable `rrf_k`, weights,
+    `top_k` and `over_fetch`. Original per-stage scores are kept under
+    `metadata['vector_score']` / `metadata['bm25_score']`.
+  - `KnowledgeBase::documents()` exposes ingested chunks as standard rows with
+    ids matching the vector store, so RRF dedupes correctly across stages.
+  - `RelayFactory::hybridRetriever()` builder (from rows, a KnowledgeBase, or a
+    prebuilt BM25Index) + `config/relay.php` template.
+  - Graceful degradation: a failed stage is dropped in favor of the other
+    (reported via `on_hybrid_error`); both empty returns empty. `getStats()`
+    exposes `fusions`/`vector_only`/`bm25_only`/`empty`.
+- `tests/HybridSearchTest.php`: 14 offline cases (BM25 exact/number/Chinese
+  recall, id-based replace, RRF fusion + agreement boost, weights, degradation,
+  empty handling, over-fetch, factory wiring, KB integration). Full suite 286
+  tests, PHP 7.4 + 8.2 green.
+- Docs: `docs/rag/hybrid-search.md` (BM25/RRF principles, when to use, config,
+  full chain order, degradation), both READMEs, `examples/hybrid-search.php`.
+
 ## [1.15.0] - 2026-12-04
 
 ### Added

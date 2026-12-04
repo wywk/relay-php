@@ -161,6 +161,20 @@ return [
     //     // 'on_rerank_error' => function (\Throwable $e) {},  // degrade to vector ranking
     // ],
 
+    // Hybrid search: fuse vector recall + BM25 keyword matches via RRF.
+    // Built with RelayFactory::hybridRetriever(); see docs/rag/hybrid-search.md.
+    // 'hybrid_retriever' => [
+    //     'inner' => $kb->retriever(),       // semantic stage (Retriever or callable)
+    //     'documents' => $kb,                // KnowledgeBase (ingested chunks) or a list of rows
+    //         // 'bm25' => new \Relay\Retrieval\BM25Index($rows),  // or a prebuilt index
+    //     'top_k' => 5,
+    //     'over_fetch' => 4,                 // each stage recalls top_k * 4, then fuse
+    //     'rrf_k' => 60,                     // RRF rank constant
+    //     'vector_weight' => 1.0,            // boost one stage (e.g. 2.0 for semantic-heavy)
+    //     'bm25_weight' => 1.0,
+    //     // 'on_hybrid_error' => function (\Throwable $e, string $stage) {},
+    // ],
+
     // Knowledge base: documents -> chunks -> vectors -> grounded answers.
     // Built with RelayFactory::knowledgeBase(); see docs/rag/knowledge-base.md.
     // When set, AI::askWithContext() / answerWithContext() work out of the box.

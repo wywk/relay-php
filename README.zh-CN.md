@@ -215,6 +215,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
 - **Rerank 重排序** — 向量召回后二次精排：over-fetch 候选 → 逐条重打分 → 取最相关的 top_k；Cohere 兼容 `/rerank` 端点（硅基流动/百度/自托管）或零依赖关键词兜底；字段原样透传、精排失败自动降级为向量排序，缓存包外层可省掉按次计费。
+- **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；补订单号/型号/数字/专有名词等精确 token 命中，权重与 top_k 可配，单路故障自动降级为另一路，零依赖、不依赖 mbstring。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -242,6 +243,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [Embeddings（向量化）](./docs/rag/embeddings.md) — 接入任意兼容 OpenAI `/embeddings` 的端点
 - [语义相似缓存](./docs/rag/semantic-cache.md) — 基于相似度阈值的检索缓存（Milvus / 内存实现）
 - [Rerank 重排序](./docs/rag/rerank.md) — 召回后二次精排（Cohere 兼容端点 / 零依赖关键词兜底）
+- [混合检索](./docs/rag/hybrid-search.md) — BM25 关键词 + 向量语义经 RRF 融合，补订单号/型号/专有名词命中
 - [Milvus 部署指南](./docs/rag/milvus-deployment.md) — Docker Compose / Helm / Zilliz Cloud、REST v2、鉴权、维度
 
 **其他**
@@ -262,6 +264,7 @@ composer test
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
 | `rerank.php` | 离线：关键词兜底 + Cohere 兼容端点（Mock）两路精排对比 |
+| `hybrid-search.php` | 离线：纯向量 vs 纯 BM25 vs RRF 融合对比（订单号命中） |
 | `document-loaders.php` | 离线：Markdown/HTML/TXT/目录加载，front matter 与祖先链元数据 |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |
