@@ -247,6 +247,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection
 - [Prompt caching](./docs/prompt-caching.md) — prompt caching: breakpoints, unified cache metrics, discounted billing formulas
 - [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
+- [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -263,7 +264,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 28 scripts covering every major feature
+- [Runnable examples](./examples/) — 29 scripts covering every major feature
 
 ## Development
 
@@ -288,6 +289,7 @@ the environment; `context-trimming.php` is fully offline:
 | `usage-cost.php` | Token collection across chat / stream / batch + cost-converted bill |
 | `prompt-caching.php` | offline: unified cache metrics across three protocols + Anthropic breakpoint mapping + discounted bill |
 | `vision.php` | offline: image sources + OpenAI/Anthropic multimodal mapping + `AI::askVision()` |
+| `reasoning.php` | offline: reasoning text & tokens for DeepSeek/Claude, sync + stream, no-reasoning case |
 | `rag-pipeline.php` | offline: full RAG chain — hybrid → rerank → cache → budget/citations |
 | `tools.php` | Function calling loop |
 | `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |

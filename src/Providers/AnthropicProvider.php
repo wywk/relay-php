@@ -126,7 +126,8 @@ final class AnthropicProvider implements AsyncProvider
             isset($data['usage']) && is_array($data['usage']) ? self::usageFromArray($data['usage']) : null,
             isset($data['id']) ? (string) $data['id'] : null,
             self::toolCallsFromBlocks($data),
-            self::normalizeStopReason(isset($data['stop_reason']) ? (string) $data['stop_reason'] : null)
+            self::normalizeStopReason(isset($data['stop_reason']) ? (string) $data['stop_reason'] : null),
+            self::joinThinkingBlocks($data)
         );
     }
 
@@ -399,6 +400,29 @@ final class AnthropicProvider implements AsyncProvider
     }
 
     /**
+     * Concatenate all extended-thinking blocks of an Anthropic Messages API
+     * response. Returns null when no thinking block is present so the DTO's
+     * hasReasoning() stays false for ordinary responses.
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function joinThinkingBlocks(array $data): ?string
+    {
+        $blocks = isset($data['content']) && is_array($data['content']) ? $data['content'] : [];
+        $text = '';
+        $found = false;
+
+        foreach ($blocks as $block) {
+            if (is_array($block) && ($block['type'] ?? '') === 'thinking') {
+                $text .= (string) ($block['thinking'] ?? '');
+                $found = true;
+            }
+        }
+
+        return $found ? $text : null;
+    }
+
+    /**
      * Extract tool_use blocks into protocol-neutral ToolCall objects.
      *
      * @param array<string, mixed> $data
@@ -444,12 +468,17 @@ final class AnthropicProvider implements AsyncProvider
         $input = (int) ($data['input_tokens'] ?? 0);
         $output = (int) ($data['output_tokens'] ?? 0);
 
+        // Anthropic does not expose a separate thinking-token counter (they are
+        // included in output_tokens), but some compatible gateways do.
+        $reasoningTokens = (int) ($data['reasoning_tokens'] ?? 0);
+
         return new Usage(
             $input,
             $output,
             $input + $output,
             (int) ($data['cache_read_input_tokens'] ?? 0),
-            (int) ($data['cache_creation_input_tokens'] ?? 0)
+            (int) ($data['cache_creation_input_tokens'] ?? 0),
+            $reasoningTokens
         );
     }
 
@@ -486,6 +515,12 @@ final class AnthropicProvider implements AsyncProvider
             if (($delta['type'] ?? '') === 'text_delta') {
                 return new StreamDelta((string) ($delta['text'] ?? ''), null, null, null, $provider);
             }
+            if (($delta['type'] ?? '') === 'thinking_delta') {
+                return new StreamDelta(
+                    null, null, null, null, $provider, null,
+                    (string) ($delta['thinking'] ?? '')
+                );
+            }
             if (($delta['type'] ?? '') === 'input_json_delta') {
                 return new StreamDelta(
                     null, null, null, null, $provider,
@@ -515,10 +550,11 @@ final class AnthropicProvider implements AsyncProvider
             $stopReason = isset($data['delta']['stop_reason']) ? (string) $data['delta']['stop_reason'] : null;
             $read = (int) ($usage['cache_read_input_tokens'] ?? 0);
             $write = (int) ($usage['cache_creation_input_tokens'] ?? 0);
+            $reasoning = (int) ($usage['reasoning_tokens'] ?? 0);
 
             return new StreamDelta(
                 null, null, self::normalizeStopReason($stopReason),
-                new Usage(0, $output, $output, $read, $write), $provider
+                new Usage(0, $output, $output, $read, $write, $reasoning), $provider
             );
         }
 

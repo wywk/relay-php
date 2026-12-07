@@ -35,6 +35,9 @@ final class StreamDelta
      */
     public ?array $toolCallDeltas;
 
+    /** @var string|null incremental reasoning / chain-of-thought text */
+    public ?string $reasoning;
+
     /**
      * @param list<array<string, mixed>>|null $toolCallDeltas
      */
@@ -44,7 +47,8 @@ final class StreamDelta
         ?string $finishReason = null,
         ?Usage $usage = null,
         ?string $provider = null,
-        ?array $toolCallDeltas = null
+        ?array $toolCallDeltas = null,
+        ?string $reasoning = null
     ) {
         $this->content = $content;
         $this->role = $role;
@@ -52,6 +56,15 @@ final class StreamDelta
         $this->usage = $usage;
         $this->provider = $provider;
         $this->toolCallDeltas = $toolCallDeltas;
+        $this->reasoning = $reasoning;
+    }
+
+    /**
+     * True when this chunk carries non-empty reasoning text.
+     */
+    public function isReasoning(): bool
+    {
+        return $this->reasoning !== null && $this->reasoning !== '';
     }
 
     /**
@@ -62,13 +75,21 @@ final class StreamDelta
         $choice = isset($chunk['choices'][0]) && is_array($chunk['choices'][0]) ? $chunk['choices'][0] : [];
         $delta = isset($choice['delta']) && is_array($choice['delta']) ? $choice['delta'] : [];
 
+        $reasoning = null;
+        if (isset($delta['reasoning_content']) && is_string($delta['reasoning_content'])) {
+            $reasoning = $delta['reasoning_content'];
+        } elseif (isset($delta['reasoning']) && is_string($delta['reasoning'])) {
+            $reasoning = $delta['reasoning'];
+        }
+
         return new self(
             $delta['content'] ?? null,
             $delta['role'] ?? null,
             $choice['finish_reason'] ?? null,
             isset($chunk['usage']) && is_array($chunk['usage']) ? Usage::fromArray($chunk['usage']) : null,
             $provider,
-            isset($delta['tool_calls']) && is_array($delta['tool_calls']) ? $delta['tool_calls'] : null
+            isset($delta['tool_calls']) && is_array($delta['tool_calls']) ? $delta['tool_calls'] : null,
+            $reasoning
         );
     }
 }
