@@ -240,6 +240,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [Prompt Caching](./docs/prompt-caching.md) — 提示词缓存：断点标记、统一缓存指标、折扣计费口径
 - [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
+- [请求级追踪](./docs/trace.md) — `CallTrace` 调用画像：重试、降级、熔断跳过、耗时、token 用量，可 JSON 序列化
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
@@ -256,7 +257,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 **其他**
 
-- [可运行示例](./examples/) — 29 个覆盖全部主要功能的示例脚本
+- [可运行示例](./examples/) — 30 个覆盖全部主要功能的示例脚本
 
 ## 开发
 
@@ -283,6 +284,7 @@ composer test
 | `prompt-caching.php` | 离线：三家协议缓存指标统一读取 + Anthropic 断点映射 + 折扣账单 |
 | `vision.php` | 离线：图片三种来源 + OpenAI/Anthropic 多模态映射 + `AI::askVision()` |
 | `reasoning.php` | 离线：DeepSeek/Claude 推理文本与 token，同步+流式+无推理场景 |
+| `trace.php` | 离线：`CallTrace` 调用画像——干净/重试/降级/熔断跳过/流式 TTFB/全失败 |
 | `rag-pipeline.php` | 离线：RAG 全链路 — 混合检索 → 精排 → 缓存 → 预算/引用 |
 | `tools.php` | Function calling 完整闭环 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |

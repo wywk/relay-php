@@ -8,6 +8,7 @@ use Relay\Agent\AgentRunner;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\DTO\BatchResult;
 use Relay\DTO\ChatRequest;
+use Relay\Observability\CallTrace;
 use Relay\DTO\ChatResponse;
 use Relay\Exceptions\RelayException;
 use Relay\KnowledgeBase;
@@ -295,6 +296,39 @@ final class AI
     public function send(ChatRequest $request): ChatResponse
     {
         return $this->relay->chat($this->chain, $request);
+    }
+
+    /**
+     * Like {@see self::send()}, but also collects a per-call trace: which
+     * provider answered, retries, fallbacks, circuit skips, durations and
+     * token usage. Returns [$response, $trace].
+     *
+     * @return array{response: ChatResponse, trace: CallTrace}
+     */
+    public function sendWithTrace(ChatRequest $request): array
+    {
+        $trace = new CallTrace();
+        $response = $this->relay->chat($this->chain, $request, $trace);
+
+        return ['response' => $response, 'trace' => $trace];
+    }
+
+    /**
+     * One-shot traced question through the default chain: the answer text
+     * plus a full gateway timeline (retries, fallback, tokens, latency).
+     *
+     * @return array{answer: string, trace: CallTrace}
+     */
+    public function askWithTrace(
+        string $prompt,
+        ?string $system = null,
+        ?string $model = null,
+        ?float $temperature = null
+    ): array {
+        $result = $this->sendWithTrace($this->request($prompt, $system, $model, $temperature));
+        $result['answer'] = $result['response']->content;
+
+        return $result;
     }
 
     /**

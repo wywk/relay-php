@@ -1,0 +1,272 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay\Observability;
+
+use Relay\DTO\Usage;
+
+/**
+ * Per-call trace: a timeline of everything the gateway did to satisfy one
+ * chat / stream / chatJson call — circuit skips, every attempt (ok or
+ * failed, with duration and delay), fallback decisions, and the final
+ * outcome.
+ *
+ * Pass a fresh instance to Relay::chat($chain, $request, $trace) (or the
+ * stream / chatJson variants, or AI::askWithTrace / AI::sendWithTrace) and
+ * inspect it after the call. Plain assoc-array events keep the object
+ * json_encode()-able for structured logging or request IDs in dashboards.
+ *
+ * Tracing is fully opt-in: methods behave identically when no trace is
+ * passed, and the collector adds no dependencies.
+ */
+final class CallTrace
+{
+    /** @var string "chat" | "stream" | "chat_json" */
+    public string $operation;
+
+    /** @var list<string> provider chain as requested (before skipping) */
+    public array $chain = [];
+
+    /** @var float|null microtime of gateway entry */
+    public ?float $startedAt = null;
+
+    /** @var float|null microtime of terminal outcome (ok or failed) */
+    public ?float $finishedAt = null;
+
+    /** @var string "ok" | "failed" | "running" */
+    public string $status = 'running';
+
+    /** @var string|null terminal error message when status is "failed" */
+    public ?string $error = null;
+
+    /** @var string|null provider that produced the final response / first chunk */
+    public ?string $providerUsed = null;
+
+    /** @var string|null finish reason of the final response */
+    public ?string $finishReason = null;
+
+    /** @var Usage|null usage of the final response */
+    public ?Usage $usage = null;
+
+    /** @var string|null model reported by the final response */
+    public ?string $model = null;
+
+    /**
+     * Timeline events. Shapes:
+     * - {type: circuit_skip, provider, ts}
+     * - {type: attempt_ok, provider, attempt, duration_ms, usage_total_tokens, ts}
+     * - {type: attempt_failed, provider, attempt, error, error_class, delay_ms, ts}
+     * - {type: fallback, from, to, error, ts}
+     *
+     * @var list<array<string, mixed>>
+     */
+    public array $events = [];
+
+    /**
+     * Mark the start of a gateway call. Called internally by Relay.
+     *
+     * @param list<string> $chain
+     */
+    public function start(string $operation, array $chain): void
+    {
+        $this->operation = $operation;
+        $this->chain = array_values($chain);
+        $this->startedAt = microtime(true);
+    }
+
+    /**
+     * Record the terminal success state. Called internally by Relay.
+     */
+    public function finishOk(string $provider, ?string $finishReason, ?Usage $usage, ?string $model): void
+    {
+        $this->status = 'ok';
+        $this->finishedAt = microtime(true);
+        $this->providerUsed = $provider;
+        $this->finishReason = $finishReason;
+        $this->usage = $usage;
+        $this->model = $model;
+    }
+
+    /**
+     * Record the terminal failure state (all providers exhausted). The trace
+     * stays inspectable after Relay re-throws. Called internally by Relay.
+     */
+    public function finishError(\Throwable $e): void
+    {
+        $this->status = 'failed';
+        $this->finishedAt = microtime(true);
+        $this->error = $e->getMessage();
+    }
+
+    /**
+     * @internal called by Relay
+     */
+    public function recordCircuitSkip(string $provider): void
+    {
+        $this->events[] = ['type' => 'circuit_skip', 'provider' => $provider, 'ts' => microtime(true)];
+    }
+
+    /**
+     * @internal called by Relay
+     */
+    public function recordAttemptOk(string $provider, int $attempt, int $durationMs, ?Usage $usage, string $model): void
+    {
+        $this->events[] = [
+            'type' => 'attempt_ok',
+            'provider' => $provider,
+            'attempt' => $attempt,
+            'duration_ms' => $durationMs,
+            'usage_total_tokens' => $usage !== null ? $usage->totalTokens : null,
+            'ts' => microtime(true),
+        ];
+        $this->providerUsed = $provider;
+        if ($usage !== null) {
+            $this->usage = $usage;
+        }
+        $this->model = $model;
+    }
+
+    /**
+     * @internal called by Relay
+     */
+    public function recordAttemptOkStream(string $provider, int $attempt, int $ttfbMs): void
+    {
+        $this->events[] = [
+            'type' => 'attempt_ok',
+            'provider' => $provider,
+            'attempt' => $attempt,
+            'ttfb_ms' => $ttfbMs,
+            'ts' => microtime(true),
+        ];
+        $this->providerUsed = $provider;
+    }
+
+    /**
+     * @internal called by Relay
+     */
+    public function recordAttemptFailed(string $provider, int $attempt, \Throwable $e, int $delayMs): void
+    {
+        $this->events[] = [
+            'type' => 'attempt_failed',
+            'provider' => $provider,
+            'attempt' => $attempt,
+            'error' => $e->getMessage(),
+            'error_class' => get_class($e),
+            'delay_ms' => $delayMs,
+            'ts' => microtime(true),
+        ];
+    }
+
+    /**
+     * @internal called by Relay
+     */
+    public function recordFallback(string $from, ?string $to, ?\Throwable $error): void
+    {
+        $this->events[] = [
+            'type' => 'fallback',
+            'from' => $from,
+            'to' => $to,
+            'error' => $error !== null ? $error->getMessage() : null,
+            'ts' => microtime(true),
+        ];
+    }
+
+    // ---- Convenience accessors ------------------------------------------------
+
+    /**
+     * Total gateway wall time in milliseconds (0 when the call never finished).
+     */
+    public function totalMs(): int
+    {
+        if ($this->startedAt === null) {
+            return 0;
+        }
+        $end = $this->finishedAt ?? microtime(true);
+
+        return (int) round(($end - $this->startedAt) * 1000);
+    }
+
+    /**
+     * Number of failed attempts recorded (0 when the first try succeeded).
+     */
+    public function failureCount(): int
+    {
+        $n = 0;
+        foreach ($this->events as $event) {
+            if (($event['type'] ?? '') === 'attempt_failed') {
+                $n++;
+            }
+        }
+
+        return $n;
+    }
+
+    /**
+     * Number of providers that were skipped because their circuit was open.
+     */
+    public function circuitSkipCount(): int
+    {
+        $n = 0;
+        foreach ($this->events as $event) {
+            if (($event['type'] ?? '') === 'circuit_skip') {
+                $n++;
+            }
+        }
+
+        return $n;
+    }
+
+    /**
+     * True when the call was satisfied by a non-first provider in the chain.
+     */
+    public function fellBack(): bool
+    {
+        foreach ($this->events as $event) {
+            if (($event['type'] ?? '') === 'fallback') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * True when nothing went wrong before the response: no retries, no
+     * fallbacks, no circuit skips, no failures.
+     */
+    public function wasClean(): bool
+    {
+        return $this->status === 'ok' && $this->failureCount() === 0
+            && $this->circuitSkipCount() === 0 && ! $this->fellBack();
+    }
+
+    /**
+     * JSON-serializable snapshot for structured logging / dashboards.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        return [
+            'operation' => $this->operation,
+            'chain' => $this->chain,
+            'status' => $this->status,
+            'error' => $this->error,
+            'provider_used' => $this->providerUsed,
+            'finish_reason' => $this->finishReason,
+            'model' => $this->model,
+            'usage_total_tokens' => $this->usage !== null ? $this->usage->totalTokens : null,
+            'usage' => $this->usage !== null ? [
+                'prompt_tokens' => $this->usage->promptTokens,
+                'completion_tokens' => $this->usage->completionTokens,
+                'total_tokens' => $this->usage->totalTokens,
+                'cached_tokens' => $this->usage->cachedTokens,
+                'reasoning_tokens' => $this->usage->reasoningTokens,
+            ] : null,
+            'total_ms' => $this->totalMs(),
+            'fell_back' => $this->fellBack(),
+            'events' => $this->events,
+        ];
+    }
+}

@@ -21,6 +21,7 @@ use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RateLimitException;
 use Relay\Exceptions\RelayException;
 use Relay\Exceptions\SchemaViolationException;
+use Relay\Observability\CallTrace;
 use Relay\Retry\LinearRetryStrategy;
 use Relay\StructuredOutput;
 
@@ -196,8 +197,11 @@ final class Relay
      * When circuit breaking is enabled, tripped providers are skipped entirely.
      *
      * @param  list<string>  $chain  provider names in priority order
+     * @param  CallTrace|null  $trace  optional per-call collector; pass a fresh
+     *                                  CallTrace to get a full timeline (skips,
+     *                                  attempts, fallback, outcome) afterwards.
      */
-    public function chat(array $chain, ChatRequest $request): ChatResponse
+    public function chat(array $chain, ChatRequest $request, ?CallTrace $trace = null): ChatResponse
     {
         if ($chain === []) {
             throw new RelayException('Provider chain must not be empty.');
@@ -210,6 +214,10 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        if ($trace !== null) {
+            $trace->start('chat', $chainNames);
+        }
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -219,6 +227,9 @@ final class Relay
 
             $breaker = $this->breakerFor($name);
             if ($breaker !== null && ! $breaker->allows()) {
+                if ($trace !== null) {
+                    $trace->recordCircuitSkip($name);
+                }
                 $this->logger->warning('relay.circuit.skip', [
                     'provider' => $name,
                     'model' => $request->model,
@@ -235,11 +246,16 @@ final class Relay
                     if ($breaker !== null) {
                         $breaker->recordSuccess();
                     }
+                    $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
+                    if ($trace !== null) {
+                        $trace->recordAttemptOk($name, $attempt + 1, $durationMs, $response->usage, $response->model);
+                        $trace->finishOk($name, $response->finishReason, $response->usage, $response->model);
+                    }
                     $this->logger->info('relay.chat.ok', [
                         'provider' => $name,
                         'model' => $request->model,
                         'attempt' => $attempt + 1,
-                        'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                        'duration_ms' => $durationMs,
                         'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
                     ]);
 
@@ -259,6 +275,9 @@ final class Relay
                         }
                     }
                     $delayMs = $this->retryDelayFor($e, $attempt);
+                    if ($trace !== null) {
+                        $trace->recordAttemptFailed($name, $attempt + 1, $e, $delayMs);
+                    }
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat.retry', [
                         'provider' => $name,
@@ -275,6 +294,13 @@ final class Relay
                 }
             }
 
+            if ($trace !== null) {
+                $trace->recordFallback(
+                    $name,
+                    $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                    $lastError
+                );
+            }
             $this->fireFallbackHooks(
                 $name,
                 $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
@@ -283,10 +309,18 @@ final class Relay
         }
 
         if ($allSkipped) {
-            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            $ex = new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            if ($trace !== null) {
+                $trace->finishError($ex);
+            }
+            throw $ex;
         }
 
-        throw new RelayException('All providers failed.', 0, $lastError);
+        $ex = new RelayException('All providers failed.', 0, $lastError);
+        if ($trace !== null) {
+            $trace->finishError($ex);
+        }
+        throw $ex;
     }
 
     /**
@@ -303,7 +337,7 @@ final class Relay
      * @param  list<string>  $chain  provider names in priority order
      * @return \Generator<\Relay\DTO\StreamDelta>
      */
-    public function stream(array $chain, ChatRequest $request): \Generator
+    public function stream(array $chain, ChatRequest $request, ?CallTrace $trace = null): \Generator
     {
         if ($chain === []) {
             throw new RelayException('Provider chain must not be empty.');
@@ -316,6 +350,10 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        if ($trace !== null) {
+            $trace->start('stream', $chainNames);
+        }
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -325,6 +363,9 @@ final class Relay
 
             $breaker = $this->breakerFor($name);
             if ($breaker !== null && ! $breaker->allows()) {
+                if ($trace !== null) {
+                    $trace->recordCircuitSkip($name);
+                }
                 $this->logger->warning('relay.circuit.skip', [
                     'provider' => $name,
                     'model' => $request->model,
@@ -358,6 +399,9 @@ final class Relay
                         }
                     }
                     $delayMs = $this->retryDelayFor($e, $attempt);
+                    if ($trace !== null) {
+                        $trace->recordAttemptFailed($name, $attempt + 1, $e, $delayMs);
+                    }
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.stream.retry', [
                         'provider' => $name,
@@ -377,11 +421,15 @@ final class Relay
                 if ($breaker !== null) {
                     $breaker->recordSuccess();
                 }
+                $ttfbMs = (int) round((microtime(true) - $startedAt) * 1000);
+                if ($trace !== null) {
+                    $trace->recordAttemptOkStream($name, $attempt + 1, $ttfbMs);
+                }
                 $this->logger->info('relay.stream.ok', [
                     'provider' => $name,
                     'model' => $request->model,
                     'attempt' => $attempt + 1,
-                    'ttfb_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                    'ttfb_ms' => $ttfbMs,
                 ]);
 
                 yield $first;
@@ -392,19 +440,42 @@ final class Relay
                     // and yield from on a finished generator is an error.
                     $gen->next();
                     while ($gen->valid()) {
-                        yield $gen->current();
+                        $delta = $gen->current();
+                        if ($trace !== null) {
+                            if ($delta->usage !== null) {
+                                $trace->usage = $delta->usage;
+                            }
+                            if ($delta->finishReason !== null) {
+                                $trace->finishReason = $delta->finishReason;
+                            }
+                        }
+                        yield $delta;
                         $gen->next();
                     }
                 } catch (\Throwable $e) {
                     if ($breaker !== null) {
                         $breaker->recordFailure();
                     }
+                    if ($trace !== null) {
+                        $trace->finishError($e);
+                    }
                     throw $e;
+                }
+
+                if ($trace !== null) {
+                    $trace->finishOk($name, $trace->finishReason, $trace->usage, $request->model);
                 }
 
                 return;
             }
 
+            if ($trace !== null) {
+                $trace->recordFallback(
+                    $name,
+                    $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                    $lastError
+                );
+            }
             $this->fireFallbackHooks(
                 $name,
                 $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
@@ -413,10 +484,18 @@ final class Relay
         }
 
         if ($allSkipped) {
-            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            $ex = new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            if ($trace !== null) {
+                $trace->finishError($ex);
+            }
+            throw $ex;
         }
 
-        throw new RelayException('All providers failed before streaming started.', 0, $lastError);
+        $ex = new RelayException('All providers failed before streaming started.', 0, $lastError);
+        if ($trace !== null) {
+            $trace->finishError($ex);
+        }
+        throw $ex;
     }
 
     /**
@@ -429,9 +508,10 @@ final class Relay
      *
      * @param  list<string>  $chain  provider names in priority order
      * @param  array<string, mixed>  $schema  raw JSON Schema (object form)
+     * @param  CallTrace|null  $trace  optional per-call collector, same as chat()
      * @return array<string, mixed> the validated, decoded JSON payload
      */
-    public function chatJson(array $chain, ChatRequest $request, array $schema): array
+    public function chatJson(array $chain, ChatRequest $request, array $schema, ?CallTrace $trace = null): array
     {
         $request = $this->applyMiddlewares($request);
 
@@ -444,6 +524,10 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        if ($trace !== null) {
+            $trace->start('chat_json', $chainNames);
+        }
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -453,6 +537,9 @@ final class Relay
 
             $breaker = $this->breakerFor($name);
             if ($breaker !== null && ! $breaker->allows()) {
+                if ($trace !== null) {
+                    $trace->recordCircuitSkip($name);
+                }
                 $this->logger->warning('relay.circuit.skip', [
                     'provider' => $name,
                     'model' => $request->model,
@@ -471,11 +558,16 @@ final class Relay
                     if ($breaker !== null) {
                         $breaker->recordSuccess();
                     }
+                    $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
+                    if ($trace !== null) {
+                        $trace->recordAttemptOk($name, $attempt + 1, $durationMs, $response->usage, $response->model);
+                        $trace->finishOk($name, $response->finishReason, $response->usage, $response->model);
+                    }
                     $this->logger->info('relay.chat_json.ok', [
                         'provider' => $name,
                         'model' => $request->model,
                         'attempt' => $attempt + 1,
-                        'duration_ms' => (int) round((microtime(true) - $startedAt) * 1000),
+                        'duration_ms' => $durationMs,
                         'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
                     ]);
 
@@ -495,6 +587,9 @@ final class Relay
                         }
                     }
                     $delayMs = $this->retryDelayFor($e, $attempt);
+                    if ($trace !== null) {
+                        $trace->recordAttemptFailed($name, $attempt + 1, $e, $delayMs);
+                    }
                     $this->fireRetryHooks($name, $attempt + 1, $e, $delayMs);
                     $this->logger->warning('relay.chat_json.retry', [
                         'provider' => $name,
@@ -512,6 +607,13 @@ final class Relay
                 }
             }
 
+            if ($trace !== null) {
+                $trace->recordFallback(
+                    $name,
+                    $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
+                    $lastError
+                );
+            }
             $this->fireFallbackHooks(
                 $name,
                 $chainIdx + 1 < $chainCount ? $chainNames[$chainIdx + 1] : null,
@@ -520,14 +622,22 @@ final class Relay
         }
 
         if (! $attemptedAny) {
-            throw new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            $ex = new RelayException('All providers in the chain are currently circuit-broken.', 0, $lastError);
+            if ($trace !== null) {
+                $trace->finishError($ex);
+            }
+            throw $ex;
         }
 
-        throw new RelayException(
+        $ex = new RelayException(
             'All providers failed to produce schema-valid JSON.',
             0,
             $lastError
         );
+        if ($trace !== null) {
+            $trace->finishError($ex);
+        }
+        throw $ex;
     }
 
     /**

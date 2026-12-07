@@ -248,6 +248,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Prompt caching](./docs/prompt-caching.md) — prompt caching: breakpoints, unified cache metrics, discounted billing formulas
 - [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
 - [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
+- [Request trace](./docs/trace.md) — per-call `CallTrace`: retries, fallbacks, circuit skips, durations, token usage as a JSON-serializable timeline
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -264,7 +265,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 29 scripts covering every major feature
+- [Runnable examples](./examples/) — 30 scripts covering every major feature
 
 ## Development
 
@@ -290,6 +291,7 @@ the environment; `context-trimming.php` is fully offline:
 | `prompt-caching.php` | offline: unified cache metrics across three protocols + Anthropic breakpoint mapping + discounted bill |
 | `vision.php` | offline: image sources + OpenAI/Anthropic multimodal mapping + `AI::askVision()` |
 | `reasoning.php` | offline: reasoning text & tokens for DeepSeek/Claude, sync + stream, no-reasoning case |
+| `trace.php` | offline: per-call `CallTrace` — clean / retry / fallback / circuit-skip / stream TTFB / failed call |
 | `rag-pipeline.php` | offline: full RAG chain — hybrid → rerank → cache → budget/citations |
 | `tools.php` | Function calling loop |
 | `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |
