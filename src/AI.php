@@ -310,6 +310,29 @@ final class AI
     }
 
     /**
+     * Ask about one or more images through the default chain.
+     *
+     * @param list<\Relay\DTO\ImagePart> $images
+     */
+    public function askVision(
+        string $prompt,
+        array $images,
+        ?string $system = null,
+        ?string $model = null,
+        ?float $temperature = null
+    ): string {
+        $modelName = $model ?? $this->model;
+        if ($modelName === null || trim($modelName) === '') {
+            throw new RelayException(
+                'AI has no default model. Pass $model explicitly or configure it via '
+                .'AI::make(["model" => "..."]).'
+            );
+        }
+
+        return $this->send(Prompt::image($modelName, $prompt, $images, $system, $temperature))->content;
+    }
+
+    /**
      * Structured output through the default chain.
      *
      * @param array<string, mixed> $schema raw JSON Schema (object form)

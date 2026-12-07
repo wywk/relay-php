@@ -242,6 +242,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
 - [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection
 - [Prompt caching](./docs/prompt-caching.md) — prompt caching: breakpoints, unified cache metrics, discounted billing formulas
+- [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -258,7 +259,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 22 scripts covering every major feature
+- [Runnable examples](./examples/) — 27 scripts covering every major feature
 
 ## Development
 
@@ -281,6 +282,8 @@ the environment; `context-trimming.php` is fully offline:
 | `sse-endpoint.php` | Push model streaming to the browser (SSE endpoint, runs on `php -S`) |
 | `usage-cost.php` | Token collection across chat / stream / batch + cost-converted bill |
 | `prompt-caching.php` | offline: unified cache metrics across three protocols + Anthropic breakpoint mapping + discounted bill |
+| `vision.php` | offline: image sources + OpenAI/Anthropic multimodal mapping + `AI::askVision()` |
+| `rag-pipeline.php` | offline: full RAG chain — hybrid → rerank → cache → budget/citations |
 | `tools.php` | Function calling loop |
 | `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |

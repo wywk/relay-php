@@ -28,20 +28,32 @@ final class Message
     public bool $cacheable;
 
     /**
+     * Optional multimodal content blocks (currently images). When non-empty,
+     * toArray() renders content as a provider-native multi-part array instead
+     * of a plain string. Empty/null keeps the original string behaviour.
+     *
+     * @var list<ImagePart>|null
+     */
+    public ?array $parts;
+
+    /**
      * @param list<ToolCall>|null $toolCalls
+     * @param list<ImagePart>|null $parts
      */
     public function __construct(
         string $role,
         string $content,
         ?string $toolCallId = null,
         ?array $toolCalls = null,
-        bool $cacheable = false
+        bool $cacheable = false,
+        ?array $parts = null
     ) {
         $this->role = $role;
         $this->content = $content;
         $this->toolCallId = $toolCallId;
         $this->toolCalls = $toolCalls;
         $this->cacheable = $cacheable;
+        $this->parts = $parts;
     }
 
     public static function system(string $content): self
@@ -63,6 +75,16 @@ final class Message
     public static function user(string $content): self
     {
         return new self('user', $content);
+    }
+
+    /**
+     * A user message mixing text and one or more images.
+     *
+     * @param list<ImagePart> $parts
+     */
+    public static function withImages(string $content, array $parts): self
+    {
+        return new self('user', $content, null, null, false, $parts);
     }
 
     public static function assistant(string $content): self
@@ -111,6 +133,19 @@ final class Message
             $payload['tool_calls'] = $calls;
 
             return $payload;
+        }
+
+        // Multimodal: OpenAI-compatible content is an ordered list of blocks.
+        if ($this->parts !== null && $this->parts !== []) {
+            $blocks = [];
+            if ($this->content !== '') {
+                $blocks[] = ['type' => 'text', 'text' => $this->content];
+            }
+            foreach ($this->parts as $part) {
+                $blocks[] = $part->toOpenAIArray();
+            }
+
+            return ['role' => $this->role, 'content' => $blocks];
         }
 
         return ['role' => $this->role, 'content' => $this->content];

@@ -234,6 +234,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
 - [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测
 - [Prompt Caching](./docs/prompt-caching.md) — 提示词缓存：断点标记、统一缓存指标、折扣计费口径
+- [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
@@ -250,7 +251,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 **其他**
 
-- [可运行示例](./examples/) — 22 个覆盖全部主要功能的示例脚本
+- [可运行示例](./examples/) — 27 个覆盖全部主要功能的示例脚本
 
 ## 开发
 
@@ -274,6 +275,8 @@ composer test
 | `sse-endpoint.php` | 把模型流式输出推给浏览器（SSE 端点，`php -S` 可跑） |
 | `usage-cost.php` | 三种调用形态的 token 采集 + 成本换算账单 |
 | `prompt-caching.php` | 离线：三家协议缓存指标统一读取 + Anthropic 断点映射 + 折扣账单 |
+| `vision.php` | 离线：图片三种来源 + OpenAI/Anthropic 多模态映射 + `AI::askVision()` |
+| `rag-pipeline.php` | 离线：RAG 全链路 — 混合检索 → 精排 → 缓存 → 预算/引用 |
 | `tools.php` | Function calling 完整闭环 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |

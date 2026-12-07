@@ -312,6 +312,19 @@ final class AnthropicProvider implements AsyncProvider
             return ['role' => 'assistant', 'content' => $blocks];
         }
 
+        // Multimodal: Anthropic content is an ordered list of typed blocks.
+        if ($message->parts !== null && $message->parts !== []) {
+            $blocks = [];
+            if ($message->content !== '') {
+                $blocks[] = ['type' => 'text', 'text' => $message->content];
+            }
+            foreach ($message->parts as $part) {
+                $blocks[] = $part->toAnthropicArray();
+            }
+
+            return ['role' => $message->role, 'content' => $blocks];
+        }
+
         return ['role' => $message->role, 'content' => $message->content];
     }
 

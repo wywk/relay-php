@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relay;
 
 use Relay\DTO\ChatRequest;
+use Relay\DTO\ImagePart;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
 
@@ -33,6 +34,28 @@ final class Prompt
             : [Message::user($user)];
 
         return new ChatRequest($model, $messages, $temperature, $maxTokens, $extra);
+    }
+
+    /**
+     * Multimodal one-shot: an optional system prompt plus one user turn mixing
+     * text and images. Images are ImagePart instances (path/base64/url/data URI).
+     *
+     * @param list<ImagePart> $images
+     */
+    public static function image(
+        string $model,
+        string $user,
+        array $images,
+        ?string $system = null,
+        ?float $temperature = null,
+        ?int $maxTokens = null
+    ): ChatRequest {
+        $userMessage = Message::withImages($user, $images);
+        $messages = $system !== null
+            ? [Message::system($system), $userMessage]
+            : [$userMessage];
+
+        return new ChatRequest($model, $messages, $temperature, $maxTokens);
     }
 
     /**
