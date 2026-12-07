@@ -230,6 +230,10 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 
 All guides are in Chinese; code samples are language-neutral.
 
+**Start here**
+
+- [Tutorial: build a support bot](./docs/tutorial.md) — end-to-end: RAG → hybrid search → rerank → cache → tools → vision → streaming → production (with a runnable offline example)
+
 **Core gateway**
 
 - [Framework quick start](./docs/frameworks.md) — one-page setup for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
@@ -259,7 +263,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Other**
 
-- [Runnable examples](./examples/) — 27 scripts covering every major feature
+- [Runnable examples](./examples/) — 28 scripts covering every major feature
 
 ## Development
 
@@ -273,6 +277,7 @@ the environment; `context-trimming.php` is fully offline:
 
 | Example | Shows |
 | --- | --- |
+| `tutorial-support-bot.php` | end-to-end support bot: all 9 stages of the tutorial in one offline script |
 | `quickstart.php` | `AI` facade: preset, chain, ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
 | `document-loaders.php` | Offline: Markdown/HTML/TXT/directory loading, front matter and ancestor-path metadata |
