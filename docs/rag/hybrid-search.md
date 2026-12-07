@@ -37,13 +37,40 @@ $kb->ingest($documents);
 
 $hybrid = RelayFactory::hybridRetriever([
     'inner' => $kb->retriever(),   // 语义路
-    'documents' => $kb,            // 关键词路：自动取 $kb->documents() 建 BM25 索引
+    'documents' => $kb,            // 关键词路：自动取 $kb->bm25Index()（必要时从缓存恢复）
     'top_k' => 5,
     'over_fetch' => 4,             // 每路先召回 5×4=20 条再融合
 ]);
 
 $results = $hybrid->retrieve('订单 ORD-2024-8891 物流');
 ```
+
+### 让 BM25 索引跨进程存活
+
+向量路在 Milvus 里天然持久，但 BM25 索引默认只在内存里——服务重启后混合检索会静默退化成纯向量。给 KnowledgeBase 配一个缓存后端即可让关键词路也持久：
+
+```php
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [/* ... */],
+    'vector_store' => ['type' => 'milvus', /* ... */],
+    'bm25_store' => 'redis',        // 或 ['type' => 'redis', 'prefix' => 'myapp:bm25:']
+    'bm25_key' => 'myapp:bm25:docs', // 可选，默认 relay:bm25:{index}
+    'bm25_options' => [
+        'k1' => 1.5, 'b' => 0.75,
+        // 'tokenizer' => fn(string $t): array => ..., // 可选：挂 jieba 等分词
+    ],
+]);
+$kb->ingest($documents);   // 入库后立即把索引写进缓存
+
+// 模拟重启：新进程里没有 ingest 过，但仍能恢复关键词路
+$kb2 = RelayFactory::knowledgeBase([/* 同样的 bm25_store / bm25_key */]);
+$hybrid = RelayFactory::hybridRetriever([
+    'inner' => $kb2->retriever(),
+    'documents' => $kb2,   // 内部取 $kb2->bm25Index()，从缓存恢复
+]);
+```
+
+`BM25Index::toArray()` / `fromArray()` 负责序列化（含 version 字段，向前兼容），tokenizer 闭包不序列化——重建时用同一份 `bm25_options` 即可。持久化写入失败会被静默忽略，不影响检索本身。
 
 ### 显式文档行 / 预建索引
 

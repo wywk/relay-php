@@ -100,6 +100,9 @@ final class AI
     /** @var KnowledgeBase|null optional retrieval source for askWithContext() */
     private ?KnowledgeBase $knowledgeBase;
 
+    /** @var RetrieverContract|null optional pre-built retrieval chain (hybrid/rerank/cache) */
+    private ?RetrieverContract $retriever;
+
     /**
      * @param list<string> $chain
      */
@@ -107,7 +110,8 @@ final class AI
         Relay $relay,
         array $chain,
         ?string $model = null,
-        ?KnowledgeBase $knowledgeBase = null
+        ?KnowledgeBase $knowledgeBase = null,
+        ?RetrieverContract $retriever = null
     ) {
         if ($chain === []) {
             throw new RelayException('AI requires a non-empty provider chain.');
@@ -117,6 +121,7 @@ final class AI
         $this->chain = array_values($chain);
         $this->model = $model;
         $this->knowledgeBase = $knowledgeBase;
+        $this->retriever = $retriever;
     }
 
     /**
@@ -143,7 +148,22 @@ final class AI
             }
         }
 
-        return new self($relay, $chain, $defaultModel, $knowledgeBase);
+        // Optional 'rag' spec wires the default answer path to a full hybrid
+        // (+ optional rerank/cache) chain instead of plain vector search.
+        $retriever = null;
+        if (isset($config['rag'])) {
+            $ragSpec = $config['rag'];
+            if ($ragSpec instanceof RetrieverContract) {
+                $retriever = $ragSpec;
+            } elseif ($knowledgeBase !== null) {
+                $retriever = RelayFactory::ragRetriever(
+                    $knowledgeBase,
+                    is_array($ragSpec) ? $ragSpec : []
+                );
+            }
+        }
+
+        return new self($relay, $chain, $defaultModel, $knowledgeBase, $retriever);
     }
 
     /**
@@ -346,10 +366,22 @@ final class AI
 
     /**
      * Attach a knowledge base. Returns a new instance — the original is unchanged.
+     * Any previously configured retrieval chain is dropped, since it was bound
+     * to the old knowledge base; use withRetriever() to set a new one.
      */
     public function withKnowledgeBase(KnowledgeBase $knowledgeBase): self
     {
-        return new self($this->relay, $this->chain, $this->model, $knowledgeBase);
+        return new self($this->relay, $this->chain, $this->model, $knowledgeBase, null);
+    }
+
+    /**
+     * Attach a pre-built retrieval chain (hybrid / rerank / cache decorators).
+     * Takes precedence over the knowledge base's plain vector retriever in
+     * answerWithContext(). Returns a new instance.
+     */
+    public function withRetriever(RetrieverContract $retriever): self
+    {
+        return new self($this->relay, $this->chain, $this->model, $this->knowledgeBase, $retriever);
     }
 
     public function knowledgeBase(): ?KnowledgeBase
@@ -367,20 +399,24 @@ final class AI
         string $question,
         ?string $system = null,
         ?string $model = null,
-        array $retrievalOptions = []
+        array $retrievalOptions = [],
+        array $contextOptions = []
     ): array {
-        if ($this->knowledgeBase === null) {
+        if ($this->retriever === null && $this->knowledgeBase === null) {
             throw new RelayException(
                 'AI has no knowledge base. Configure "knowledge_base" or use withKnowledgeBase().'
             );
         }
 
+        $retriever = $this->retriever ?? $this->knowledgeBase->retriever();
+
         return $this->answerWithRetriever(
             $question,
-            $this->knowledgeBase->retriever(),
+            $retriever,
             $system,
             $model,
-            $retrievalOptions
+            $retrievalOptions,
+            $contextOptions
         );
     }
 
@@ -391,9 +427,10 @@ final class AI
         string $question,
         ?string $system = null,
         ?string $model = null,
-        array $retrievalOptions = []
+        array $retrievalOptions = [],
+        array $contextOptions = []
     ): string {
-        return $this->answerWithContext($question, $system, $model, $retrievalOptions)['answer'];
+        return $this->answerWithContext($question, $system, $model, $retrievalOptions, $contextOptions)['answer'];
     }
 
     /**
@@ -407,19 +444,24 @@ final class AI
         RetrieverContract $retriever,
         ?string $system = null,
         ?string $model = null,
-        array $retrievalOptions = []
+        array $retrievalOptions = [],
+        array $contextOptions = []
     ): array {
         $sources = $retriever->retrieve($question, $retrievalOptions);
-        $context = self::formatContext($sources);
+        $formatted = self::formatContext($sources, $contextOptions);
+        $context = $formatted['context'];
+        $keptSources = $formatted['sources'];
 
         $prompt = $context === ''
             ? $question
             : "参考资料：\n{$context}\n\n问题：{$question}";
-        $system = $system ?? '只根据给定资料回答；资料不足时明确说不知道。';
+        $system = $system ?? self::contextSystemPrompt(
+            isset($contextOptions['locale']) ? (string) $contextOptions['locale'] : 'zh'
+        );
 
         return [
             'answer' => $this->ask($prompt, $system, $model),
-            'sources' => $sources,
+            'sources' => $keptSources,
         ];
     }
 
@@ -428,18 +470,31 @@ final class AI
         RetrieverContract $retriever,
         ?string $system = null,
         ?string $model = null,
-        array $retrievalOptions = []
+        array $retrievalOptions = [],
+        array $contextOptions = []
     ): string {
-        return $this->answerWithRetriever($question, $retriever, $system, $model, $retrievalOptions)['answer'];
+        return $this->answerWithRetriever($question, $retriever, $system, $model, $retrievalOptions, $contextOptions)['answer'];
     }
 
     /**
+     * Render retrieved rows into the context block, with an optional token
+     * budget. Rows are already ordered by relevance, so budgeting keeps the
+     * best ones and stops at the first that would overflow. References are
+     * renumbered consecutively over the rows actually included, so the [n]
+     * markers line up with the returned sources.
+     *
      * @param list<array<string, mixed>> $sources
+     * @param array<string, mixed> $options max_context_tokens (0 = unlimited, default 0)
+     * @return array{context: string, sources: list<array<string, mixed>>}
      */
-    private static function formatContext(array $sources): string
+    private static function formatContext(array $sources, array $options = []): array
     {
+        $maxTokens = isset($options['max_context_tokens']) ? max(0, (int) $options['max_context_tokens']) : 0;
         $lines = [];
-        foreach ($sources as $index => $source) {
+        $kept = [];
+        $used = 0;
+
+        foreach ($sources as $source) {
             $text = '';
             if (isset($source['text']) && is_string($source['text'])) {
                 $text = $source['text'];
@@ -450,10 +505,35 @@ final class AI
             if ($text === '') {
                 continue;
             }
-            $lines[] = sprintf('[%d] %s', $index + 1, $text);
+
+            if ($maxTokens > 0) {
+                $cost = \Relay\Context\MessageWindow::estimateTokens($text);
+                // Always keep at least one row, even if it alone exceeds budget.
+                if ($kept !== [] && $used + $cost > $maxTokens) {
+                    break;
+                }
+                $used += $cost;
+            }
+
+            $number = count($kept) + 1;
+            $lines[] = sprintf('[%d] %s', $number, $text);
+            $kept[] = $source;
         }
 
-        return implode("\n", $lines);
+        return ['context' => implode("\n", $lines), 'sources' => $kept];
+    }
+
+    /**
+     * Default system instruction for context answers. Tells the model to cite
+     * the [n] markers emitted by formatContext(), in the requested locale.
+     */
+    private static function contextSystemPrompt(string $locale): string
+    {
+        if (strtolower($locale) === 'en' || strpos(strtolower($locale), 'en') === 0) {
+            return 'Answer only from the provided sources, cite them with [n], and say so explicitly when the sources are insufficient.';
+        }
+
+        return '只根据给定资料回答，用 [n] 标注引用来源；资料不足时明确说不知道。';
     }
 
     /**

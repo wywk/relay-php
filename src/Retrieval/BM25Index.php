@@ -31,11 +31,16 @@ use Relay\Exceptions\RelayException;
  */
 final class BM25Index
 {
+    private const SERIAL_VERSION = 1;
+
     /** @var float */
     private float $k1;
 
     /** @var float */
     private float $b;
+
+    /** @var ?callable(string): list<string> */
+    private $tokenizer;
 
     /** @var array<string, array{id: string, text: string, metadata: array<string, mixed>, tokens: list<string>}> */
     private array $docs = [];
@@ -47,16 +52,87 @@ final class BM25Index
 
     /**
      * @param list<array{id: string, text: string, metadata: array<string, mixed>, score?: float}> $rows
-     * @param array<string, mixed> $options k1 (default 1.5), b (default 0.75)
+     * @param array<string, mixed> $options k1 (default 1.5), b (default 0.75),
+     *        tokenizer (optional callable(string): list<string>, default is
+     *        per-Han-character + ASCII words/numbers)
      */
     public function __construct(array $rows = [], array $options = [])
     {
         $this->k1 = isset($options['k1']) ? (float) $options['k1'] : 1.5;
         $this->b = isset($options['b']) ? max(0.0, min(1.0, (float) $options['b'])) : 0.75;
+        $this->tokenizer = isset($options['tokenizer']) && is_callable($options['tokenizer'])
+            ? $options['tokenizer']
+            : null;
 
         foreach ($rows as $row) {
             $this->add($row);
         }
+    }
+
+    /**
+     * Serialize the whole index so it can survive a process restart (e.g. in
+     * a CacheStore). The tokenizer closure is NOT serializable and is omitted
+     * — a restored index keeps the token arrays computed at build time, so an
+     * identical tokenizer must be supplied when re-indexing new documents.
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        return [
+            'version' => self::SERIAL_VERSION,
+            'k1' => $this->k1,
+            'b' => $this->b,
+            'docs' => $this->docs,
+            'df' => $this->df,
+            'total_tokens' => $this->totalTokens,
+        ];
+    }
+
+    /**
+     * Rebuild from a previously serialized index. Future-compatible: an
+     * unknown version falls back to a permissive best-effort restore rather
+     * than throwing, so a version bump never breaks a running knowledge base.
+     *
+     * @param array<string, mixed> $data
+     * @param array<string, mixed> $options k1 / b / tokenizer overrides
+     */
+    public static function fromArray(array $data, array $options = []): self
+    {
+        $index = new self([], $options);
+
+        if (isset($data['k1']) && is_numeric($data['k1'])) {
+            $index->k1 = (float) $data['k1'];
+        }
+        if (isset($data['b']) && is_numeric($data['b'])) {
+            $index->b = max(0.0, min(1.0, (float) $data['b']));
+        }
+
+        $docs = isset($data['docs']) && is_array($data['docs']) ? $data['docs'] : [];
+        foreach ($docs as $id => $doc) {
+            if (! is_array($doc) || ! isset($doc['tokens']) || ! is_array($doc['tokens'])) {
+                continue;
+            }
+            $index->docs[(string) $id] = [
+                'id' => isset($doc['id']) ? (string) $doc['id'] : (string) $id,
+                'text' => isset($doc['text']) && is_string($doc['text']) ? $doc['text'] : '',
+                'metadata' => isset($doc['metadata']) && is_array($doc['metadata']) ? $doc['metadata'] : [],
+                'tokens' => array_values(array_filter($doc['tokens'], 'is_string')),
+            ];
+        }
+
+        $df = isset($data['df']) && is_array($data['df']) ? $data['df'] : [];
+        foreach ($df as $token => $count) {
+            if (is_int($count) || is_float($count)) {
+                $index->df[(string) $token] = max(0, (int) $count);
+            }
+        }
+
+        $index->totalTokens = isset($data['total_tokens']) && is_numeric($data['total_tokens'])
+            ? max(0, (int) $data['total_tokens'])
+            : 0;
+
+        return $index;
     }
 
     /**
@@ -74,7 +150,7 @@ final class BM25Index
 
         $text = isset($row['text']) && is_string($row['text']) ? $row['text'] : '';
         $metadata = isset($row['metadata']) && is_array($row['metadata']) ? $row['metadata'] : [];
-        $tokens = self::tokens($text);
+        $tokens = $this->tokenize($text);
 
         if (isset($this->docs[$id])) {
             // Remove the old document's contribution from df/totals.
@@ -106,7 +182,7 @@ final class BM25Index
             return [];
         }
 
-        $queryTokens = self::tokens($query);
+        $queryTokens = $this->tokenize($query);
         if ($queryTokens === []) {
             return [];
         }
@@ -169,7 +245,23 @@ final class BM25Index
     /**
      * @return list<string>
      */
-    private static function tokens(string $text): array
+    private function tokenize(string $text): array
+    {
+        if ($this->tokenizer !== null) {
+            $tokens = ($this->tokenizer)($text);
+            return array_values(array_filter(
+                is_array($tokens) ? $tokens : [],
+                static function ($token): bool { return is_string($token) && $token !== ''; }
+            ));
+        }
+
+        return self::defaultTokens($text);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function defaultTokens(string $text): array
     {
         $lower = strtolower($text);
         if (preg_match_all('/[\p{Han}]|[a-z0-9]+/u', $lower, $matches) === false) {

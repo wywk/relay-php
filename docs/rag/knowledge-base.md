@@ -130,6 +130,52 @@ echo $ai->askWithRetriever('商品怎么退', $semantic);
 也可以把缓存后的 retriever 交给 `withKnowledgeBase()` 之外的路径：
 `AI::answerWithRetriever()` 接受任意 `Retriever`，是给自定义检索源留的口子。
 
+## 3.1 默认链路用上混合检索与精排
+
+上面第 3 节的 `askWithContext()` 走的是纯向量检索。如果想让默认问答链路也享受 BM25 混合召回、Rerank 精排和缓存，在配置里加一个 `rag` 段即可：
+
+```php
+$ai = AI::make([
+    'providers' => [/* ... */],
+    'model' => 'deepseek-chat',
+    'knowledge_base' => [
+        'embedder' => [/* ... */],
+        'vector_store' => [/* ... */],
+        'bm25_store' => 'redis',   // 可选：把关键词索引持久化到缓存后端
+    ],
+    'rag' => [
+        'hybrid' => ['top_k' => 5, 'over_fetch' => 4, 'rrf_k' => 60],
+        // 'reranker' => ['type' => 'cohere', /* ... */], // 可选：开启精排
+        // 'cache' => ['store' => 'redis', 'ttl' => 300],  // 可选：缓存最终结果
+    ],
+]);
+
+echo $ai->askWithContext('怎么退货？');   // 现在走 hybrid（+ 可选 rerank/cache）
+```
+
+`rag` 的装配顺序是 `向量 → 混合(RRF) → [精排] → [缓存]`，缓存放在最外层，命中时连向量和精排都不调用。**默认只开混合检索**：本地关键词精排与 BM25 同源、收益低，托管精排又有额外延迟，所以精排和缓存都需要显式配置才启用。
+
+已经建好的门面可以用 `withRetriever()` 挂任意装配好的链路：
+
+```php
+$chain = RelayFactory::ragRetriever($kb, ['reranker' => ['type' => 'cohere']]);
+$ai = $ai->withRetriever($chain);
+```
+
+## 3.2 上下文预算与引用编号
+
+`answerWithContext()` / `answerWithRetriever()` 支持第 5 个参数 `$contextOptions`，用于控制拼进 prompt 的资料量：
+
+```php
+$result = $ai->answerWithContext('怎么退货？', null, null, [], [
+    'max_context_tokens' => 2000,  // 按相关性取前几条，超出即停；0 = 不限制
+    'locale' => 'zh',              // 默认 zh；传 en 得到英文版引用指令
+]);
+// $result['sources'] 只包含真正进入 prompt 的条目，编号与 [n] 一一对应
+```
+
+资料按检索相关性排序，逐条累加 token 估算（复用 `MessageWindow::estimateTokens()`：中文一字一 token、ASCII 四字一 token），超预算即停止，且至少保留一条。默认 system 指令会要求模型用 `[n]` 标注引用来源，返回的 `sources` 已同步截断，前端渲染的脚标与模型引用对得上。
+
 ## 5. 从文件入库：文档加载器
 
 真实语料通常是文件或目录。加载器负责**按结构切好段**（Markdown 按标题层级、HTML 剥标签、目录递归分发），

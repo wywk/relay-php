@@ -429,21 +429,83 @@ final class RelayFactory
         } else {
             $documents = $config['documents'] ?? null;
             if ($documents instanceof KnowledgeBase) {
-                $rows = $documents->documents();
+                // Use the knowledge base's own (possibly restored) index so a
+                // process restart does not silently degrade hybrid to vector-only.
+                $bm25 = $documents->bm25Index();
             } elseif (is_array($documents)) {
-                $rows = array_values($documents);
+                $bm25Options = isset($config['bm25_options']) && is_array($config['bm25_options'])
+                    ? $config['bm25_options']
+                    : [];
+                $bm25 = new BM25Index(array_values($documents), $bm25Options);
             } else {
                 throw new RelayException(
                     'Relay config error: hybrid_retriever requires "bm25" (a BM25Index) or "documents" (rows or a KnowledgeBase).'
                 );
             }
-            $bm25Options = isset($config['bm25_options']) && is_array($config['bm25_options'])
-                ? $config['bm25_options']
-                : [];
-            $bm25 = new BM25Index($rows, $bm25Options);
         }
 
         return new HybridRetriever($vector, $bm25, $config);
+    }
+
+    /**
+     * Build a ready-to-use RAG retrieval chain from a KnowledgeBase:
+     *
+     *   vector → hybrid (RRF) → [optional rerank] → [optional cache]
+     *
+     * The cache, when enabled, is placed OUTERMOST so a hit skips both the
+     * embedding/vector call and any hosted reranker. Config shape:
+     * [
+     *     'hybrid'   => ['top_k' => 5, 'over_fetch' => 4, 'rrf_k' => 60,
+     *                    'vector_weight' => 1.0, 'bm25_weight' => 1.0, ...],
+     *                    // options forwarded to hybridRetriever()
+     *     'reranker' => Reranker | config array | null,
+     *                    // null/absent disables reranking (default)
+     *     'rerank'   => ['top_k' => 5, 'over_fetch' => 4, ...],
+     *                    // options forwarded to RerankingRetriever
+     *     'cache'    => ['store' => ..., 'normalizer' => ..., 'ttl' => ...] | false,
+     *                    // absent/false disables caching (default)
+     * ]
+     *
+     * Returns a plain Retriever that can be passed to AI::withRetriever() or
+     * AI::answerWithRetriever().
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function ragRetriever(KnowledgeBase $knowledgeBase, array $config = []): RetrieverContract
+    {
+        $hybridConfig = isset($config['hybrid']) && is_array($config['hybrid'])
+            ? $config['hybrid']
+            : [];
+        $hybridConfig['inner'] = $knowledgeBase->retriever(
+            isset($hybridConfig['retrieval_options']) && is_array($hybridConfig['retrieval_options'])
+                ? $hybridConfig['retrieval_options']
+                : []
+        );
+        // Let an explicitly supplied bm25/documents win; otherwise use the
+        // knowledge base's own (possibly restored) index.
+        if (! isset($hybridConfig['bm25']) && ! isset($hybridConfig['documents'])) {
+            $hybridConfig['documents'] = $knowledgeBase;
+        }
+        $retriever = self::hybridRetriever($hybridConfig);
+
+        // Reranking is opt-in: a local keyword reranker overlaps with BM25 and
+        // a hosted reranker adds latency, so the default stays vector/RRF only.
+        if (array_key_exists('reranker', $config) && $config['reranker'] !== null) {
+            $rerankConfig = isset($config['rerank']) && is_array($config['rerank'])
+                ? $config['rerank']
+                : [];
+            $rerankConfig['inner'] = $retriever;
+            $rerankConfig['reranker'] = $config['reranker'];
+            $retriever = self::rerankingRetriever($rerankConfig);
+        }
+
+        if (isset($config['cache']) && $config['cache'] !== false) {
+            $cacheConfig = is_array($config['cache']) ? $config['cache'] : [];
+            $cacheConfig['inner'] = $retriever;
+            $retriever = self::cachedRetriever($cacheConfig);
+        }
+
+        return $retriever;
     }
 
     /**
@@ -510,6 +572,11 @@ final class RelayFactory
      *     'index'         => 'default',   // namespace when sharing one store
      *     'top_k'         => 5,
      *     'min_score'     => 0.01,         // minimum cosine similarity
+     *     'bm25_store'    => CacheStore | 'redis' | ['type' => 'redis', ...] | null,
+     *                        // optional durable store for the keyword index;
+     *                        // without it BM25 is rebuilt from ingested rows
+     *     'bm25_key'      => 'relay:bm25:default',  // override cache key
+     *     'bm25_options'  => ['k1' => 1.5, 'b' => 0.75, 'tokenizer' => ?callable],
      * ]
      *
      * @param array<string, mixed> $config
@@ -527,13 +594,23 @@ final class RelayFactory
             );
         }
 
+        $bm25StoreSpec = $config['bm25_store'] ?? null;
+        $bm25Store = $bm25StoreSpec === null
+            ? null
+            : CacheStoreFactory::create($bm25StoreSpec);
+
         return new KnowledgeBase(
             $embedder,
             self::buildVectorStore($config['vector_store'] ?? null),
             self::buildSplitter($config['splitter'] ?? null),
             isset($config['index']) ? (string) $config['index'] : 'default',
             isset($config['top_k']) ? (int) $config['top_k'] : 5,
-            isset($config['min_score']) ? (float) $config['min_score'] : 0.01
+            isset($config['min_score']) ? (float) $config['min_score'] : 0.01,
+            $bm25Store,
+            isset($config['bm25_key']) ? (string) $config['bm25_key'] : '',
+            isset($config['bm25_options']) && is_array($config['bm25_options'])
+                ? $config['bm25_options']
+                : []
         );
     }
 

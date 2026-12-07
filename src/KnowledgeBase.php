@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Relay;
 
+use Relay\Contracts\CacheStore;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\TextSplitter;
 use Relay\Contracts\VectorStore;
 use Relay\DTO\Document;
 use Relay\Exceptions\RelayException;
+use Relay\Retrieval\BM25Index;
 use Relay\Retrieval\CharacterTextSplitter;
 use Relay\Retrieval\VectorRetriever;
 
@@ -40,6 +42,15 @@ final class KnowledgeBase
     /** @var float */
     private float $minScore;
 
+    /** @var ?CacheStore optional durable store for the keyword (BM25) index */
+    private ?CacheStore $bm25Store;
+
+    /** @var string cache key under which the serialized BM25 index is kept */
+    private string $bm25Key;
+
+    /** @var array<string, mixed> options forwarded to BM25Index (k1, b, tokenizer) */
+    private array $bm25Options;
+
     /**
      * Standard retrieval rows retained for BM25 / hybrid indexing. Ids match
      * the vector store ids so RRF can dedupe by id across both stages.
@@ -48,13 +59,19 @@ final class KnowledgeBase
      */
     private array $documentRows = [];
 
+    /** @var ?BM25Index lazily-built keyword index (kept across calls in one process) */
+    private ?BM25Index $bm25Index = null;
+
     public function __construct(
         EmbeddingProvider $embedder,
         VectorStore $store,
         ?TextSplitter $splitter = null,
         string $index = 'default',
         int $topK = 5,
-        float $minScore = 0.01
+        float $minScore = 0.01,
+        ?CacheStore $bm25Store = null,
+        string $bm25Key = '',
+        array $bm25Options = []
     ) {
         $this->embedder = $embedder;
         $this->store = $store;
@@ -62,6 +79,9 @@ final class KnowledgeBase
         $this->index = $index;
         $this->topK = $topK;
         $this->minScore = $minScore;
+        $this->bm25Store = $bm25Store;
+        $this->bm25Key = $bm25Key !== '' ? $bm25Key : 'relay:bm25:'.$index;
+        $this->bm25Options = $bm25Options;
     }
 
     /**
@@ -130,7 +150,71 @@ final class KnowledgeBase
             ];
         }
 
+        // Keep the keyword index in sync. add() is idempotent by id, so
+        // re-adding all retained rows is safe and covers updates to existing
+        // documents. When a durable store is configured, materialize and
+        // persist the index right after ingestion so a later process can
+        // restore it. Persistence failures never break ingestion itself.
+        if ($this->bm25Store !== null) {
+            if ($this->bm25Index === null) {
+                $this->bm25Index = BM25Index::fromArray(
+                    is_array($this->bm25Store->get($this->bm25Key)) ? $this->bm25Store->get($this->bm25Key) : [],
+                    $this->bm25Options
+                );
+            }
+            foreach ($this->documentRows as $row) {
+                $this->bm25Index->add($row);
+            }
+            $this->persistBm25();
+        } elseif ($this->bm25Index !== null) {
+            foreach ($this->documentRows as $row) {
+                $this->bm25Index->add($row);
+            }
+        }
+
         return count($chunks);
+    }
+
+    /**
+     * Return the keyword index, restoring it from the durable store when
+     * available. This is what makes hybrid retrieval survive a process
+     * restart: the vector side lives in the VectorStore, the keyword side in
+     * the CacheStore, both keyed by the same chunk ids.
+     */
+    public function bm25Index(): BM25Index
+    {
+        if ($this->bm25Index === null) {
+            $data = $this->bm25Store !== null ? $this->bm25Store->get($this->bm25Key) : null;
+            if (is_array($data)) {
+                try {
+                    $this->bm25Index = BM25Index::fromArray($data, $this->bm25Options);
+                } catch (\Throwable $e) {
+                    $this->bm25Index = null;
+                }
+            }
+            if ($this->bm25Index === null) {
+                $this->bm25Index = new BM25Index($this->documentRows, $this->bm25Options);
+                $this->persistBm25();
+            }
+        }
+
+        return $this->bm25Index;
+    }
+
+    /**
+     * Write the serialized keyword index to the durable store (if configured).
+     * Silent on failure — caching is an optimization, not a correctness gate.
+     */
+    private function persistBm25(): void
+    {
+        if ($this->bm25Store === null || $this->bm25Index === null) {
+            return;
+        }
+        try {
+            $this->bm25Store->set($this->bm25Key, $this->bm25Index->toArray(), null);
+        } catch (\Throwable $e) {
+            // Intentionally ignored: retrieval still works in-process.
+        }
     }
 
     /**
