@@ -38,16 +38,24 @@ final class RedactionMiddleware implements Middleware
 
     /**
      * A few useful built-in patterns (phone / email / Chinese ID card).
+     * Delegates to {@see PiiRules::commonRules()} — the single source shared
+     * with the trace sinks, so outbound and persisted traces mask identically.
      *
      * @return array<string, string>
      */
     public static function commonRules(): array
     {
-        return [
-            '/\b1[3-9]\d{9}\b/' => '[REDACTED_PHONE]',
-            '/\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/' => '[REDACTED_EMAIL]',
-            '/\b\d{17}[\dXx]\b/' => '[REDACTED_ID]',
-        ];
+        return PiiRules::commonRules();
+    }
+
+    /**
+     * A broader preset: common rules plus bank card and 15-digit ID variants.
+     *
+     * @return array<string, string>
+     */
+    public static function piiRules(): array
+    {
+        return PiiRules::piiRules();
     }
 
     public function handle(ChatRequest $request, callable $next): ChatRequest

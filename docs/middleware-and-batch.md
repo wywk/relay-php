@@ -47,8 +47,11 @@ $relay->addMiddleware(new RedactionMiddleware([
 ```
 
 - `RedactionMiddleware::commonRules()` 提供手机号 / 邮箱 / 中国身份证三条常用规则。
+- `RedactionMiddleware::piiRules()` 在其基础上再加银行卡与 15 位老身份证。
 - 第二个参数 `includeSystem`（默认 `true`）：设为 `false` 可跳过 system 消息（system 常是刻意写的指令而非用户数据）。
 - 原始 `ChatRequest` 不会被修改——中间件返回的是 `withMessages()` 构造的新实例。
+
+两个静态方法都委托给 `Relay\Middleware\PiiRules`，规则只在一处定义。要让 **trace 落盘**用同一套口径（trace 里的 `error` 可能回显用户输入），用 `RedactingTraceSink` 包一层，或在 `trace_sinks` 里写 `'redact' => true`，详见 [observability.md](observability.md)。
 
 这是客户端尽力而为的防护，不是合规工具；正则由调用方定义，敏感边界你自己把握。
 

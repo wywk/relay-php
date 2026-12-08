@@ -50,6 +50,56 @@ $ai->relay()->onTrace(new PsrLoggerTraceSink($logger));
 
 落盘失败（目录不可写、磁盘满）会被静默忽略，不影响调用本身。
 
+## 二·五、落盘前脱敏（PII）
+
+`RedactionMiddleware` 管的是**出站**文本，但 trace 里仍可能带着同样的手机号/邮箱：网关校验失败时常把出问题的输入回显在 message 里，这条原文就顺着异常消息进了 `error` 和事件。两条出口各写一份规则，迟早会不一致。
+
+`PiiRules` 把规则收成单一来源，`RedactingTraceSink` 用它包装任意 sink：
+
+```php
+use Relay\Middleware\PiiRules;
+use Relay\Observability\JsonlTraceSink;
+use Relay\Observability\RedactingTraceSink;
+
+$ai->relay()->onTrace(new RedactingTraceSink(
+    new JsonlTraceSink('/var/log/relay'),
+    PiiRules::piiRules()          // 省略该参数同样默认 piiRules()
+));
+```
+
+配置里只需一个键：
+
+```php
+'trace_sinks' => [
+    ['type' => 'jsonl', 'directory' => '/var/log/relay', 'redact' => true],
+    ['type' => 'logger', 'level' => 'info', 'redact' => [
+        '/\d{4}-\d{4}-\d{4}/' => '[MASKED_ORDER]',   // 自定义规则
+    ]],
+],
+```
+
+`redact` 取值：
+
+| 值 | 行为 |
+|---|---|
+| 省略 / `false` / `null` | 不脱敏（历史行为，默认） |
+| `true` | 用 `PiiRules::piiRules()` |
+| `['/正则/' => '替换']` | 用给定规则，完全覆盖预设 |
+
+两套预设：
+
+- `PiiRules::commonRules()` —— 手机号（大陆 11 位）、邮箱、18 位身份证。与 `RedactionMiddleware::commonRules()` 的返回值逐字节一致，老代码继续可用。
+- `PiiRules::piiRules()` —— 在上面基础上加银行卡（16–19 位，允许空格/短横分组）与 15 位老身份证。
+
+几个要点：
+
+- **不改原始 trace**：装饰器 `clone` 一份再擦，调用方手上的 `$trace` 仍是原文，排障信息不损失。
+- **只擦字符串字段**：`error` 与 `events[*]['error']`；`provider` / `model` / 状态字段保持原样，指标聚合不受影响。
+- **畸形正则不致命**：`PiiRules::redact()` 忽略 `preg_replace` 的 `null`，一条坏规则不会清空文本或抛错。
+- **是启发式，不是合规工具**：域内敏感字段（订单号、地址、内部 ID）请自行补规则。
+
+离线演示见 `examples/pii-redaction.php`。
+
 ## 三、成本估算
 
 `CostEstimator` 把归一化的 `Usage` 换算成金额。**价格是数据不是逻辑**：内置表仅作示例，生产务必按厂商定价页替换或用自己的计费系统。
@@ -101,5 +151,7 @@ $snapshot = $meter->snapshot();
 | `PsrLoggerTraceSink` | TraceSink | PSR-3 结构化日志 |
 | `CostEstimator` | `estimate(model, usage, provider?)` | 注入价格表，零依赖 |
 | `UsageMeter` | TraceSink + `snapshot()` | 聚合指标，可换 CacheStore |
+| `PiiRules` | `commonRules()` / `piiRules()` / `redact()` | 脱敏规则单一来源，出站与落盘共用 |
+| `RedactingTraceSink` | TraceSink 装饰器 | 落盘前擦 `error` 与事件 error，不改原始 trace |
 
 全部追加式，现有调用零改动；不注册任何 sink 时，三个入口的行为与 v1.24 完全一致。

@@ -204,7 +204,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Zero-key local loop (Ollama)** — `AI::ollama()` / `RelayFactory::ollama()` run chat with no API key; `OllamaEmbedder` handles both native `/api/embed` and OpenAI-compatible `/v1/embeddings`, so generation + vectorization + RAG stay fully offline and free. See [Ollama](./docs/ollama.md).
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
-- **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. See [observability](./docs/observability.md).
+- **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. Sinks can be wrapped with `RedactingTraceSink` (or `'redact' => true`) to mask PII using the same `PiiRules` as the outbound middleware. See [observability](./docs/observability.md).
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream. Optionally persist its state to any `CacheStore` (Redis / Laravel / …) so the circuit survives PHP-FPM's per-request rebuild; `max_retry_after_ms` clamps absurd 429 hints. See [reliability](./docs/reliability.md).
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started.
@@ -252,7 +252,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
 - [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
 - [Request trace](./docs/trace.md) — per-call `CallTrace`: retries, fallbacks, circuit skips, durations, token usage as a JSON-serializable timeline
-- [Observability](./docs/observability.md) — trace sinks (JSONL / PSR-3), cost estimation, per-provider metrics
+- [Observability](./docs/observability.md) — trace sinks (JSONL / PSR-3), PII redaction before writing, cost estimation, per-provider metrics
 - [Ollama (local)](./docs/ollama.md) — zero-key local loop: `AI::ollama()`, bge-m3 embeddings, fully offline RAG
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
@@ -310,6 +310,7 @@ the environment; `context-trimming.php` is fully offline:
 | `json-repair.php` | Offline: JSON auto-repair — local clean / repair prompt / prose-trimming |
 | `context-trimming.php` | Offline: trimming history by count / chars / tokens |
 | `middleware.php` | Redaction + closure middlewares |
+| `pii-redaction.php` | Offline: outbound PII masking + same rules applied to persisted traces |
 | `batch.php` | Concurrent requests with per-item error isolation |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |

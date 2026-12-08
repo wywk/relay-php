@@ -63,6 +63,7 @@ $response = $relay->chat($chain, $request);
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
 | `on_fallback` | `callable` | `null` | `fn(string $from, ?string $to, ?Throwable $e)`；`$to === null` 表示链耗尽 |
 | `logger` | `LoggerInterface` | `null`（静默） | PSR-3；事件名 `relay.chat.ok` / `relay.chat.retry` / `relay.circuit.*` / `relay.hook.error` |
+| `trace_sinks` | `list<mixed>` | `[]` | 终端 trace 落盘：`['type' => 'jsonl'\|'logger', ...]`、`TraceSink` 实例或 callable；条目可加 `'redact' => true` 在写盘前脱敏 PII，见 [observability.md](./observability.md) |
 | `retrieval_cache` | `array` | — | RAG 检索缓存配置，**不传入 `fromArray()`**，用 `RelayFactory::cachedRetriever()` 单独构建，见下节 |
 
 RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRetriever()` / `knowledgeBase()` / `documentLoader()` / `embedder()`，配置键见下文末尾三节。

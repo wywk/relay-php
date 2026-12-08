@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.30.0] - 2026-12-08
+
+### Added — PII 脱敏联动（出站与落盘共用一套规则）
+
+- 新增 `Relay\Middleware\PiiRules` 作为脱敏规则的**单一来源**：`commonRules()`（手机号 / 邮箱 / 18 位身份证，与旧 `RedactionMiddleware::commonRules()` 返回值逐字节一致）、`piiRules()`（再叠加银行卡 16–19 位与 15 位老身份证）、`redact(string $text, array $rules)`（`@preg_replace`，畸形正则返回 `null` 时忽略，不抛错也不清空文本）。
+- `RedactionMiddleware::commonRules()` / `piiRules()` 改为委托 `PiiRules`，行为不变但不再各自维护规则；新增 `piiRules()` 静态方法供出站侧直接用更宽的预设。
+- 新增 `Relay\Observability\RedactingTraceSink` 装饰器（实现 `TraceSink`，构造接受 `TraceSink` 或 `callable`，否则抛 `InvalidArgumentException`；`$rules = null` 时用 `piiRules()`）：`write()` 对 **`clone` 出来的副本**脱敏 `error` 与 `events[*]['error']` 后再交给内层 sink，**不改原始 trace**，调用方排障信息不损失；`provider` / `model` / 状态字段保持原样，指标聚合不受影响。
+- `RelayFactory` 的 `trace_sinks` 条目新增 `redact` 选项：`true` → `PiiRules::piiRules()`，数组 → 自定义 `['/正则/' => '替换']`，省略 / `false` → 不脱敏（历史行为）。jsonl 与 logger 两种内置 sink 均自动套上装饰器；直接传实例或 callable 的条目不受影响（自行用 `RedactingTraceSink` 包装）。
+- 更新 `docs/observability.md`（新增「二·五 落盘前脱敏」含选项表与两套预设说明）、`docs/middleware-and-batch.md`、`docs/configuration.md`（补 `trace_sinks` 行）、配置模板与中英 README；新增离线示例 `examples/pii-redaction.php`（出站掩码 → trace 事件 error 掩码且原 trace 不变 → `redact => true` 后整行 JSONL 无 PII）。
+- 新增 `tests/PiiRedactionTest.php` 9 个用例（两套预设内容与逐字节一致性、银行卡/15 位身份证覆盖、畸形正则不崩、`error` 与事件 error 同步脱敏、克隆不影响原 trace、接受 `TraceSink` 实例、自定义规则覆盖预设、工厂 `redact => true` 后落盘已脱敏）。全量 464 tests / 1364 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.29.0] - 2026-12-08
 
 ### Added — Agent 工具增强

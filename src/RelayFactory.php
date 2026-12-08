@@ -21,8 +21,10 @@ use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
 use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
+use Relay\Middleware\PiiRules;
 use Relay\Observability\JsonlTraceSink;
 use Relay\Observability\PsrLoggerTraceSink;
+use Relay\Observability\RedactingTraceSink;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
@@ -77,6 +79,7 @@ use Relay\Retry\LinearRetryStrategy;
  *     'trace_sinks' => [                       // opt-in observability, fired on each finished CallTrace
  *         ['type' => 'jsonl', 'directory' => '/var/log/relay', 'prefix' => 'relay'],
  *         ['type' => 'logger', 'level' => 'info'],  // uses the logger above
+ *         ['type' => 'jsonl', 'directory' => '...', 'redact' => true],  // mask PII before writing
  *         $traceSinkInstance,                    // any TraceSink
  *         fn($trace) => ...,                     // any callable(CallTrace)
  *     ],
@@ -171,27 +174,34 @@ final class RelayFactory
         }
         if (is_array($spec)) {
             $type = isset($spec['type']) ? strtolower((string) $spec['type']) : 'jsonl';
+
             if ($type === 'jsonl') {
                 if (! isset($spec['directory']) || ! is_string($spec['directory']) || trim($spec['directory']) === '') {
                     throw new RelayException('Relay config error: jsonl trace sink requires a non-empty "directory".');
                 }
 
-                return self::sinkToCallable(new JsonlTraceSink(
-                    $spec['directory'],
-                    isset($spec['prefix']) ? (string) $spec['prefix'] : 'relay',
-                    $logger
-                ));
+                return self::wrapTraceRedaction(
+                    self::sinkToCallable(new JsonlTraceSink(
+                        $spec['directory'],
+                        isset($spec['prefix']) ? (string) $spec['prefix'] : 'relay',
+                        $logger
+                    )),
+                    $spec
+                );
             }
             if ($type === 'logger') {
                 if ($logger === null) {
                     throw new RelayException('Relay config error: logger trace sink requires a "logger" to be configured.');
                 }
 
-                return self::sinkToCallable(new PsrLoggerTraceSink(
-                    $logger,
-                    isset($spec['level']) ? (string) $spec['level'] : 'info',
-                    isset($spec['message']) ? (string) $spec['message'] : 'relay.trace'
-                ));
+                return self::wrapTraceRedaction(
+                    self::sinkToCallable(new PsrLoggerTraceSink(
+                        $logger,
+                        isset($spec['level']) ? (string) $spec['level'] : 'info',
+                        isset($spec['message']) ? (string) $spec['message'] : 'relay.trace'
+                    )),
+                    $spec
+                );
             }
 
             throw new RelayException(sprintf(
@@ -208,6 +218,26 @@ final class RelayFactory
         return static function (\Relay\Observability\CallTrace $trace) use ($sink): void {
             $sink->write($trace);
         };
+    }
+
+    /**
+     * Optionally wrap a trace sink callable with PII redaction.
+     *
+     * `redact` accepts: true (PiiRules::piiRules()), a custom regex=>replacement
+     * array, or false/absent (no redaction — the historical behaviour).
+     *
+     * @param array<string, mixed> $spec
+     */
+    private static function wrapTraceRedaction(callable $inner, array $spec): callable
+    {
+        $redact = $spec['redact'] ?? null;
+        if ($redact === null || $redact === false) {
+            return $inner;
+        }
+
+        $rules = is_array($redact) ? $redact : PiiRules::piiRules();
+
+        return self::sinkToCallable(new RedactingTraceSink($inner, $rules));
     }
 
     /**

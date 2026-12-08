@@ -101,6 +101,12 @@ return [
     //     ['type' => 'jsonl', 'directory' => storage_path('logs/relay'), 'prefix' => 'relay'],
     //     ['type' => 'logger', 'level' => 'info'],   // uses the 'logger' above
     //     // or any Relay\Contracts\TraceSink instance / callable(CallTrace)
+    //
+    //     // Optional PII redaction before the trace is written: true = the
+    //     // full PiiRules preset, or a custom ['/regex/' => 'replacement']
+    //     // array. Keeps persisted traces in sync with RedactionMiddleware,
+    //     // since a trace's "error" can echo the user's input back.
+    //     // ['type' => 'jsonl', 'directory' => storage_path('logs/relay'), 'redact' => true],
     // ],
 
     // Request-level middleware pipeline, applied in order on every call.
