@@ -201,6 +201,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Framework-agnostic** — HTTP via Guzzle, logging via PSR-3, never touches any framework's service container.
 - **Laravel / Symfony bridges** — array-driven config, thin ServiceProvider / Bundle shells; framework packages are `suggest`-only, never forced.
 - **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models).
+- **Zero-key local loop (Ollama)** — `AI::ollama()` / `RelayFactory::ollama()` run chat with no API key; `OllamaEmbedder` handles both native `/api/embed` and OpenAI-compatible `/v1/embeddings`, so generation + vectorization + RAG stay fully offline and free. See [Ollama](./docs/ollama.md).
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream.
@@ -249,6 +250,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
 - [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
 - [Request trace](./docs/trace.md) — per-call `CallTrace`: retries, fallbacks, circuit skips, durations, token usage as a JSON-serializable timeline
+- [Ollama (local)](./docs/ollama.md) — zero-key local loop: `AI::ollama()`, bge-m3 embeddings, fully offline RAG
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
@@ -304,6 +306,7 @@ the environment; `context-trimming.php` is fully offline:
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |
 | `embeddings.php` | generic embedding provider + cosine similarity (fully offline) |
+| `ollama-local-rag.php` | zero-key local loop: Ollama chat + bge-m3 + RAG (requires local Ollama) |
 | `semantic-cache.php` | semantic cache with in-memory vector store (fully offline) |
 | `rerank.php` | two-stage re-scoring: keyword fallback + Cohere-compatible endpoint (mocked, fully offline) |
 | `hybrid-search.php` | vector vs BM25 vs RRF fusion side-by-side (order-number recall, fully offline) |

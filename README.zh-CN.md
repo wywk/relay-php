@@ -195,6 +195,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
+- **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
@@ -241,6 +242,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
 - [请求级追踪](./docs/trace.md) — `CallTrace` 调用画像：重试、降级、熔断跳过、耗时、token 用量，可 JSON 序列化
+- [Ollama 本地模型](./docs/ollama.md) — 零 key 本地闭环：`AI::ollama()`、bge-m3 向量化、全离线 RAG
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
@@ -297,6 +299,7 @@ composer test
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
 | `embeddings.php` | 通用向量化 provider + 余弦相似度（完全离线） |
+| `ollama-local-rag.php` | 零 key 本地闭环：Ollama 对话 + bge-m3 + RAG（需本地 Ollama） |
 | `semantic-cache.php` | 语义相似缓存 + 内存向量库（完全离线） |
 | `milvus-config.php` | Milvus 完整配置：全部配置键、知识库、语义缓存、框架配置形态（默认只打印，不联网） |
 | `anthropic.php` | Anthropic provider 与跨协议降级 |

@@ -203,6 +203,36 @@ final class AI
     }
 
     /**
+     * One-line setup for a local Ollama runtime — no API key required.
+     *
+     *   $ai = AI::ollama();                       // qwen2.5 @ localhost:11434
+     *   echo $ai->ask('你好');
+     *   $ai = AI::ollama('llama3.1', ['base_uri' => 'http://localhost:11434/v1']);
+     *
+     * @param array<string, mixed> $options forwarded to make() (timeout,
+     *        max_retries, knowledge_base, rag, client, ...)
+     */
+    public static function ollama(?string $model = null, array $options = []): self
+    {
+        $provider = [
+            'name' => 'ollama',
+            'type' => 'ollama',
+            'api_key' => 'ollama',
+            'base_uri' => isset($options['base_uri']) ? (string) $options['base_uri'] : 'http://127.0.0.1:11434/v1',
+        ];
+        if (isset($options['client'])) {
+            $provider['client'] = $options['client'];
+        }
+
+        $config = $options;
+        unset($config['client'], $config['base_uri']);
+        $config['providers'] = [$provider];
+        $config['chain'] = ['ollama'];
+
+        return self::make($config, $model ?? 'qwen2.5');
+    }
+
+    /**
      * Build a fallback chain from named presets:
      *
      *   AI::chain(['deepseek' => $key1, 'qwen' => $key2]);

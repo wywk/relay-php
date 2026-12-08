@@ -23,6 +23,12 @@ return [
         //     'api_key' => env('ANTHROPIC_API_KEY', ''),
         //     'base_uri' => 'https://api.anthropic.com/v1',
         // ],
+        // Local Ollama (OpenAI-compatible /v1; no api_key required):
+        // [
+        //     'name' => 'ollama',
+        //     'type' => 'ollama',
+        //     'base_uri' => 'http://127.0.0.1:11434/v1',
+        // ],
     ],
 
 // Explicit chain; defaults to the provider order above.
@@ -109,6 +115,13 @@ return [
     //     'model' => 'BAAI/bge-m3',
     //     // 'dimensions' => 1024,   // optional, model-dependent
     //     // 'timeout' => 30,
+    // ],
+    // Local Ollama embedding (no api_key; auto-selects /api/embed or /v1/embeddings):
+    // 'embedder' => [
+    //     'type' => 'ollama',
+    //     'name' => 'ollama',
+    //     'base_uri' => 'http://127.0.0.1:11434',
+    //     'model' => 'bge-m3',
     // ],
 
     // Semantic cache: embed the query, find the nearest cached query in a

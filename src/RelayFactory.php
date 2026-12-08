@@ -21,6 +21,7 @@ use Relay\Exceptions\RelayException;
 use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\AnthropicProvider;
+use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Retrieval\CacheStoreFactory;
@@ -203,6 +204,43 @@ final class RelayFactory
     }
 
     /**
+     * One-line setup for a local Ollama runtime — no API key required.
+     * Ollama's /v1 endpoints are OpenAI-compatible, so chat goes through the
+     * standard provider and embeddings use {@see OllamaEmbedder} (which also
+     * understands Ollama's native /api/embed response shape).
+     *
+     * Config shape (all optional):
+     * [
+     *     'name'     => 'ollama',
+     *     'base_uri' => 'http://127.0.0.1:11434/v1',
+     *     'model'    => 'qwen2.5',           // default generation model
+     *     'timeout'  => 120,                 // local inference can be slow
+     *     'client'   => ?ClientInterface,
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function ollama(array $config = []): Relay
+    {
+        $provider = [
+            'name' => isset($config['name']) ? (string) $config['name'] : 'ollama',
+            'type' => 'ollama',
+            'api_key' => 'ollama',
+            'base_uri' => isset($config['base_uri'])
+                ? (string) $config['base_uri']
+                : 'http://127.0.0.1:11434/v1',
+        ];
+        if (isset($config['client']) && $config['client'] instanceof ClientInterface) {
+            $provider['client'] = $config['client'];
+        }
+
+        $relayConfig = $config;
+        $relayConfig['providers'] = [$provider];
+
+        return self::fromArray($relayConfig);
+    }
+
+    /**
      * Convenience: build a single Message::user from plain text.
      */
     public static function userMessage(string $content): Message
@@ -278,13 +316,23 @@ final class RelayFactory
      */
     public static function embedder(array $config): EmbeddingProvider
     {
-        foreach (['name', 'api_key', 'base_uri', 'model'] as $required) {
+        $type = isset($config['type']) && is_string($config['type'])
+            ? strtolower($config['type'])
+            : 'openai';
+
+        foreach (['name', 'base_uri', 'model'] as $required) {
             if (! isset($config[$required]) || ! is_string($config[$required]) || trim($config[$required]) === '') {
                 throw new RelayException(
                     sprintf('Relay config error: embedder requires a non-empty "%s".', $required)
                 );
             }
         }
+        // Hosted embedders need a key; Ollama runs locally and does not.
+        $hasKey = isset($config['api_key']) && is_string($config['api_key']) && trim($config['api_key']) !== '';
+        if ($type !== 'ollama' && ! $hasKey) {
+            throw new RelayException('Relay config error: embedder requires a non-empty "api_key".');
+        }
+        $apiKey = $hasKey ? $config['api_key'] : 'ollama';
 
         $client = isset($config['client']) && $config['client'] instanceof ClientInterface
             ? $config['client']
@@ -293,9 +341,21 @@ final class RelayFactory
                 'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
             ]);
 
+        // Ollama's native /api/embed endpoint returns {"embeddings": [...]} —
+        // a shape the OpenAI parser cannot read. The dedicated embedder speaks
+        // both native and OpenAI-compatible endpoints transparently.
+        if ($type === 'ollama') {
+            return new OllamaEmbedder(
+                $config['name'],
+                $config['base_uri'],
+                $config['model'],
+                $client
+            );
+        }
+
         return new OpenAICompatibleEmbedder(
             $config['name'],
-            $config['api_key'],
+            $apiKey,
             $config['base_uri'],
             $config['model'],
             $client,
@@ -800,13 +860,27 @@ final class RelayFactory
             throw new RelayException(sprintf('Relay config error: providers[%d] must be an array.', $index));
         }
 
-        foreach (['name', 'api_key', 'base_uri'] as $required) {
+        $type = isset($item['type']) && is_string($item['type']) ? $item['type'] : 'openai';
+
+        // name + base_uri are always required. api_key is required for hosted
+        // providers, but Ollama runs locally and needs no key — allow it to be
+        // omitted/empty for type=ollama (a placeholder is sent in the header).
+        foreach (['name', 'base_uri'] as $required) {
             if (! isset($item[$required]) || ! is_string($item[$required]) || trim($item[$required]) === '') {
                 throw new RelayException(
                     sprintf('Relay config error: providers[%d] is missing a non-empty "%s".', $index, $required)
                 );
             }
         }
+        $hasKey = isset($item['api_key']) && is_string($item['api_key']) && trim($item['api_key']) !== '';
+        if ($type !== 'ollama' && ! $hasKey) {
+            throw new RelayException(
+                sprintf('Relay config error: providers[%d] is missing a non-empty "api_key".', $index)
+            );
+        }
+        // Local Ollama ignores Authorization; send a stable placeholder so the
+        // OpenAI-compatible header shape stays identical.
+        $apiKey = $hasKey ? $item['api_key'] : 'ollama';
 
         $client = isset($item['client']) && $item['client'] instanceof ClientInterface
             ? $item['client']
@@ -815,16 +889,18 @@ final class RelayFactory
                 'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
             ]);
 
-        $type = isset($item['type']) && is_string($item['type']) ? $item['type'] : 'openai';
         if ($type === 'anthropic') {
-            return new AnthropicProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+            return new AnthropicProvider($item['name'], $apiKey, $item['base_uri'], $client);
         }
-        if ($type === 'openai') {
-            return new OpenAICompatibleProvider($item['name'], $item['api_key'], $item['base_uri'], $client);
+        if ($type === 'openai' || $type === 'ollama') {
+            // Ollama speaks the OpenAI-compatible /v1 protocol, so the same
+            // provider handles both; only the key requirement differs (handled
+            // above).
+            return new OpenAICompatibleProvider($item['name'], $apiKey, $item['base_uri'], $client);
         }
 
         throw new RelayException(
-            sprintf('Relay config error: providers[%d] has an unknown type "%s" (expected "openai" or "anthropic").', $index, $type)
+            sprintf('Relay config error: providers[%d] has an unknown type "%s" (expected "openai", "anthropic" or "ollama").', $index, $type)
         );
     }
 }

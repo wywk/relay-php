@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.24.0] - 2026-12-08
+
+### Added — 本地模型闭环（Ollama，零 key）
+
+- Provider 校验放宽：`type => 'ollama'` 的 provider 允许省略/留空 `api_key`（本地无需 key，发送占位 key `ollama`）；其他 hosted provider 仍强制非空 key，行为不变。`AI::PRESETS` 内已有的 `ollama` 预设同步生效。
+- 新增 `RelayFactory::ollama()` 与 `AI::ollama()` 一行工厂，默认 `qwen2.5 @ 127.0.0.1:11434/v1`，可覆盖 `base_uri` / `model` / `timeout` / `client`。
+- 新增 `Providers\OllamaEmbedder`：同时解析 Ollama 原生 `/api/embed`（`{"embeddings":[...]}`）与 OpenAI 兼容 `/v1/embeddings`（`{"data":[{"embedding":...}]}`），按 base_uri 是否以 `/v1` 结尾自动选端点，按 `index` 重排；`RelayFactory::embedder()` 在 `type => 'ollama'` 时自动选用，无需 key。
+- 新增 `docs/ollama.md`（安装→拉模型→chat→bge-m3 本地向量→全本地 RAG）与离线结构示例 `examples/ollama-local-rag.php`；更新配置模板与中英 README。
+- 新增 `tests/OllamaTest.php` 9 个用例（无 key provider / hosted 仍校验 / 两个工厂 / 两种 embedding 响应 / 端点选择 / 空输入）；全量与双版本验证通过后发布。
+
 ## [1.23.0] - 2026-12-08
 
 ### Added — RAG 质量精修
