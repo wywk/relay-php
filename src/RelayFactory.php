@@ -9,6 +9,7 @@ use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
+use Relay\Contracts\Guard;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\VectorStore as VectorStoreContract;
 use Relay\Contracts\Provider as ProviderContract;
@@ -19,9 +20,12 @@ use Relay\Contracts\TextSplitter;
 use Relay\Contracts\TraceSink;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
+use Relay\Guard\BudgetGuard;
+use Relay\Guard\RateLimitGuard;
 use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
 use Relay\Middleware\PiiRules;
+use Relay\Observability\CostEstimator;
 use Relay\Observability\JsonlTraceSink;
 use Relay\Observability\PsrLoggerTraceSink;
 use Relay\Observability\RedactingTraceSink;
@@ -72,6 +76,12 @@ use Relay\Retry\LinearRetryStrategy;
  *     'circuit_store' => null,                 // optional CacheStore (instance|type|array): persists breaker state across requests
  *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
  *     'json_repair' => false,                  // true | ['repair_prompt'=>true,'max_repair_attempts'=>1,'trailing_commas'=>true,...]
+ *     'guards' => [                            // call-level guards: rate limiting / spend caps
+ *         ['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0,
+ *          'store' => ['type' => 'redis', ...], 'per_model' => false],
+ *         ['type' => 'budget', 'limit' => 5.0, 'period' => 'day', 'prices' => [...]],
+ *         $guardInstance,                      // any Relay\Contracts\Guard
+ *     ],
  *     'timeout' => 30,                        // Guzzle timeout seconds
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
@@ -142,6 +152,15 @@ final class RelayFactory
             }
         }
 
+        if (isset($config['guards']) && is_array($config['guards'])) {
+            foreach ($config['guards'] as $spec) {
+                $guard = self::buildGuard($spec, $logger);
+                if ($guard !== null) {
+                    $relay->addGuard($guard);
+                }
+            }
+        }
+
         if (isset($config['on_retry']) && is_callable($config['on_retry'])) {
             $relay->onRetry($config['on_retry']);
         }
@@ -156,6 +175,60 @@ final class RelayFactory
         }
 
         return $relay;
+    }
+
+    /**
+     * Build a guard from a Guard instance or a config array.
+     *
+     * Config types:
+     *   ['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0,
+     *    'store' => <CacheStore spec>, 'per_model' => false]
+     *   ['type' => 'budget', 'limit' => 5.0, 'period' => 'day',
+     *    'prices' => [...], 'store' => <CacheStore spec>]
+     *
+     * @param mixed $spec
+     */
+    private static function buildGuard($spec, ?LoggerInterface $logger): ?Guard
+    {
+        if ($spec instanceof Guard) {
+            return $spec;
+        }
+
+        if (! is_array($spec)) {
+            return null;
+        }
+
+        $type = strtolower((string) ($spec['type'] ?? ''));
+
+        if ($type === 'rate_limit' || $type === 'ratelimit') {
+            $store = isset($spec['store']) ? CacheStoreFactory::create($spec['store']) : null;
+
+            return new RateLimitGuard(
+                isset($spec['capacity']) ? (int) $spec['capacity'] : 10,
+                isset($spec['refill_per_second']) ? (float) $spec['refill_per_second'] : 1.0,
+                $store,
+                isset($spec['key_prefix']) ? (string) $spec['key_prefix'] : 'relay:ratelimit:',
+                (bool) ($spec['per_model'] ?? false)
+            );
+        }
+
+        if ($type === 'budget') {
+            $store = isset($spec['store']) ? CacheStoreFactory::create($spec['store']) : null;
+            $estimator = new CostEstimator(isset($spec['prices']) && is_array($spec['prices'])
+                ? $spec['prices']
+                : null);
+
+            return new BudgetGuard(
+                isset($spec['limit']) ? (float) $spec['limit'] : 1.0,
+                $estimator,
+                $store,
+                isset($spec['period']) ? (string) $spec['period'] : 'total',
+                $logger,
+                isset($spec['key_prefix']) ? (string) $spec['key_prefix'] : 'relay:budget:'
+            );
+        }
+
+        return null;
     }
 
     /**

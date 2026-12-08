@@ -205,6 +205,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
 - **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. Sinks can be wrapped with `RedactingTraceSink` (or `'redact' => true`) to mask PII using the same `PiiRules` as the outbound middleware. See [observability](./docs/observability.md).
+- **Rate limiting & budget guards** — `Guard` runs before and after every attempt, so it sees the provider name and the real usage. `RateLimitGuard` is a client-side token bucket (a throttled provider falls through to the next one); `BudgetGuard` is a hard USD ceiling computed from the same `CostEstimator` price table (`total` / `day` / `month`, UTC rollover) that aborts the whole chain once exhausted. Both can share a `CacheStore` across workers. See [guardrails](./docs/guardrails.md).
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream. Optionally persist its state to any `CacheStore` (Redis / Laravel / …) so the circuit survives PHP-FPM's per-request rebuild; `max_retry_after_ms` clamps absurd 429 hints. See [reliability](./docs/reliability.md).
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started. `streamResponse()` folds the stream into a terminal `ChatResponse` (full text, usage, assembled tool calls) while still yielding every delta.
@@ -243,6 +244,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Getting started](./docs/getting-started.md) — install → production config, troubleshooting table
 - [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
 - [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence
+- [Guardrails](./docs/guardrails.md) — client-side token bucket, hard USD spend caps, fallback vs abort semantics
 - [Function calling](./docs/function-calling.md) — complete tool-call loops, streaming tool calls included
 - [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
@@ -312,6 +314,7 @@ the environment; `context-trimming.php` is fully offline:
 | `context-trimming.php` | Offline: trimming history by count / chars / tokens |
 | `middleware.php` | Redaction + closure middlewares |
 | `pii-redaction.php` | Offline: outbound PII masking + same rules applied to persisted traces |
+| `guardrails.php` | Offline: token bucket exhaustion, throttle fallback, budget abort with zero requests sent |
 | `batch.php` | Concurrent requests with per-item error isolation |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |

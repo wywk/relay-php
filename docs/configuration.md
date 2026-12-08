@@ -60,6 +60,7 @@ $response = $relay->chat($chain, $request);
 | `json_repair` | `bool\|array` | `false`（关闭） | `chatJson()` 的 JSON 自动修复：本地清洗 + 可选 repair prompt 回灌，见 [getting-started](./getting-started.md#结构化输出) |
 | `timeout` | `float` | `30.0` | 自动构建 Guzzle client 时的超时秒数 |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
+| `guards` | `list<mixed>` | `[]` | 限流 / 预算护栏：`['type' => 'rate_limit'\|'budget', ...]` 或 `Guard` 实例，见 [guardrails.md](./guardrails.md) |
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
 | `on_fallback` | `callable` | `null` | `fn(string $from, ?string $to, ?Throwable $e)`；`$to === null` 表示链耗尽 |
 | `logger` | `LoggerInterface` | `null`（静默） | PSR-3；事件名 `relay.chat.ok` / `relay.chat.retry` / `relay.circuit.*` / `relay.hook.error` |
@@ -104,9 +105,19 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 
 中间件按注册顺序应用，作用于 `chat()` / `stream()` / `chatJson()` / `batch()` 的每一路请求。
 
+## `guards` 条目形式
+
+| 形式 | 说明 |
+| --- | --- |
+| `Guard` 实例 | 原样使用 |
+| `['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0]` | 令牌桶：`capacity` 为突发上限，`refill_per_second` 为长期速率；可选 `store` / `key_prefix` / `per_model` |
+| `['type' => 'budget', 'limit' => 5.0, 'period' => 'day']` | 花费上限（USD）；`period` 取 `total` / `day` / `month`（UTC 归零）；可选 `prices` / `store` / `key_prefix` |
+
+护栏在每次 provider 尝试前后运行，`chat` / `stream` / `chatJson` / `AgentRunner` 全部生效。被节流的 provider 会降级到下一个；预算耗尽则整体中止。详见 [guardrails.md](./guardrails.md)。
+
 ## 与 `new Relay()` 构造参数的对应
 
-`new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、hooks 只能通过 `addProvider` / `addMiddleware` / `onRetry` / `onFallback` 运行时注册。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
+`new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、guards、hooks 只能通过 `addProvider` / `addMiddleware` / `addGuard` / `onRetry` / `onFallback` 运行时注册。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
 
 ## `retrieval_cache`（RAG 检索缓存）
 

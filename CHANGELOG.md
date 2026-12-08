@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.32.0] - 2026-12-08
+
+### Added — 限流与预算护栏（在请求发出之前做决定）
+
+- 新增 `Relay\Contracts\Guard` 契约：`beforeCall(string $provider, ChatRequest $request)`（抛异常即拦截）+ `afterCall(string $provider, string $model, ?Usage $usage)`。与 `Middleware` 的本质差异在于它拿得到 provider 名与真实 usage，并且能否决调用——按 provider 限速、按 token 计费这两类需求，中间件在结构上做不到（它既不知道会落到哪个 provider，也看不到花了多少 token）。`Relay::addGuard()` 注册，`chat` / `stream` / `streamResponse` / `chatJson` / `AgentRunner` 全部自动生效，无需改调用点。
+- 新增异常族：`GuardException`（基类，`allowsFallback()` 默认 `false`）、`ThrottledException`（`allowsFallback() = true`，携带 `provider` 与 `retryAfterMs`）、`BudgetExceededException`（携带 `spent` / `limit` / `period` 与 `remaining()`）。均继承 `RelayException`，与 provider 侧的 `RateLimitException`（上游 429）语义区分开。
+- 新增 `Relay\Guard\RateLimitGuard`：客户端令牌桶，`capacity` 为突发、`refillPerSecond` 为长期速率；每次尝试消耗一个令牌（**重试也算**，重试真的会打到上游）；桶按 provider 隔离，可选 `perModel` 按 `provider:model` 分别计量；可注入 `clock` 与共享 `CacheStore` 做跨进程，store 异常时 fail-open（放行并退回每进程计数），`reset()` 只删除自己写过的键而非 `clear()` 整个 store。
+- 新增 `Relay\Guard\BudgetGuard`：复用 `CostEstimator` 计费（同一套价格表、同一套缓存计费逻辑，没有第二套实现），累计花费超过上限即拒绝后续调用。检查在调用前、记账在调用后，所以单次调用可超出上限一个身位——守卫拦的是**下一次**，不中断已付费的这一次；判定用 `>=`，余额刚好归零就停。`period` 支持 `total` / `day` / `month`，按 UTC 自然日/月自动归零（状态自带所属窗口，读到过期窗口即视为 0，不需要定时任务）。价格表未登记的模型计为 0 并打 `relay.guard.budget.unknown_model` 警告。另提供 `spent()` / `remaining()` / `limit()` / `addSpend()` / `reset()`。
+- 编排语义：被节流（`allowsFallback() = true`）→ 记 `guard_block` 事件并降级到下一个 provider；预算耗尽 → 立即中止整条链，**连 backup 都不尝试**（预算是全局的，换 provider 花的是同一笔钱）。全部 provider 都被节流时抛出 `ThrottledException` 本身而非笼统的「All providers failed」，调用方才知道该等多久。
+- `chatJson()` 的 repair prompt 轮次同样经过护栏——修复调用是真实的付费请求，否则预算统计会在这条路径上漏账。`afterCall` 抛异常会被吞掉并记 `relay.guard.after_error`，不会把已付费的成功响应变成异常。
+- `CallTrace` 新增 `recordGuardBlock()`（事件类型 `guard_block`，含 `guard` / `fallback` / `retry_after_ms`）。
+- `RelayFactory` 新增 `guards` 配置键，支持 `['type' => 'rate_limit', ...]`、`['type' => 'budget', ...]` 与 `Guard` 实例；未知 type 静默跳过（同 `trace_sinks`）。
+- 文档：新增 `docs/guardrails.md`（契约、两个守卫、配置接线、五处边界、与既有重试/可观测能力的分工）；`docs/configuration.md` 补 `guards` 行与条目形式表、构造参数对应关系补 `addGuard`；配置模板补注释块。示例 `examples/guardrails.php`（令牌桶耗尽 → 节流降级 → 预算中止且零请求发出 → 余额查询 → 工厂接线）。
+- 新增 `tests/GuardrailsTest.php` 35 个用例（桶突发/补充速率/容量上限/等待提示/provider 隔离/perModel/跨进程共享/坏 store fail-open/reset 不误删/非法配置；预算累计/超限/恰好等于上限/空 usage 不计费/未知模型警告/日与月滚动；Relay 侧节流降级/预算中止且零请求/重试计入/afterCall 收到 usage 且只一次/afterCall 异常不影响响应/非可降级异常立即中止/全部节流暴露真实异常/trace 事件/流式守卫/流式降级/Agent 每轮计费/工厂三种形式）。全量 514 tests / 1497 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.31.0] - 2026-12-08
 
 ### Added — 流式工具调用（装配器 / streamResponse / Agent 流式）

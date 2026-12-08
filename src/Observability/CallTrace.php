@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Relay\Observability;
 
 use Relay\DTO\Usage;
+use Relay\Exceptions\GuardException;
+use Relay\Exceptions\ThrottledException;
 
 /**
  * Per-call trace: a timeline of everything the gateway did to satisfy one
@@ -105,6 +107,31 @@ final class CallTrace
     public function recordCircuitSkip(string $provider): void
     {
         $this->events[] = ['type' => 'circuit_skip', 'provider' => $provider, 'ts' => microtime(true)];
+    }
+
+    /**
+     * A guard vetoed the attempt before the request left the process.
+     *
+     * @internal called by Relay
+     */
+    public function recordGuardBlock(string $provider, \Throwable $error): void
+    {
+        $event = [
+            'type' => 'guard_block',
+            'provider' => $provider,
+            'guard' => get_class($error),
+            'error' => $error->getMessage(),
+            'ts' => microtime(true),
+        ];
+
+        if ($error instanceof GuardException) {
+            $event['fallback'] = $error->allowsFallback();
+        }
+        if ($error instanceof ThrottledException) {
+            $event['retry_after_ms'] = $error->retryAfterMs;
+        }
+
+        $this->events[] = $event;
     }
 
     /**

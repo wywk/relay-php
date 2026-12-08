@@ -11,6 +11,7 @@ use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Relay\Contracts\AsyncProvider;
 use Relay\Contracts\CacheStore;
+use Relay\Contracts\Guard;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider;
 use Relay\Contracts\RetryStrategy;
@@ -20,6 +21,7 @@ use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
 use Relay\DTO\Message;
 use Relay\DTO\Usage;
+use Relay\Exceptions\GuardException;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RateLimitException;
 use Relay\Exceptions\RelayException;
@@ -74,6 +76,9 @@ final class Relay
 
     /** @var list<callable> notified when a CallTrace reaches a terminal state: fn(CallTrace $trace) */
     private array $traceHooks = [];
+
+    /** @var list<Guard> rate-limit / budget guards, run around every attempt */
+    private array $guards = [];
 
     /** @var Pipeline|null lazily built request middleware pipeline */
     private ?Pipeline $pipeline = null;
@@ -194,6 +199,56 @@ final class Relay
         return $this->pipeline->transform($request);
     }
 
+    /**
+     * Register a call-level guard: rate limiting, spend caps, tenant quotas.
+     *
+     * Guards run around every provider attempt — before the request is sent
+     * and after usage is known — so they see retries and fallbacks exactly as
+     * they happen. A guard may throw {@see GuardException} to veto a call;
+     * whether the chain continues depends on
+     * {@see GuardException::allowsFallback()}.
+     *
+     * Registration order is significant: the first guard to refuse wins.
+     */
+    public function addGuard(Guard $guard): self
+    {
+        $this->guards[] = $guard;
+
+        return $this;
+    }
+
+    /**
+     * Ask every guard for permission, in registration order.
+     *
+     * @throws GuardException when a guard refuses the attempt
+     */
+    private function guardBefore(string $provider, ChatRequest $request): void
+    {
+        foreach ($this->guards as $guard) {
+            $guard->beforeCall($provider, $request);
+        }
+    }
+
+    /**
+     * Report actual usage to every guard. Never throws: the call already
+     * succeeded and its tokens were already paid for, so a bookkeeping bug in
+     * a guard must not turn a good response into an exception.
+     */
+    private function guardAfter(string $provider, string $model, ?Usage $usage): void
+    {
+        foreach ($this->guards as $guard) {
+            try {
+                $guard->afterCall($provider, $model, $usage);
+            } catch (\Throwable $e) {
+                $this->logger->warning('relay.guard.after_error', [
+                    'guard' => get_class($guard),
+                    'provider' => $provider,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
     private function fireRetryHooks(string $provider, int $attempt, \Throwable $error, int $delayMs): void
     {
         foreach ($this->retryHooks as $hook) {
@@ -301,6 +356,7 @@ final class Relay
 
         $lastError = null;
         $allSkipped = true;
+        $attempted = false;
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
@@ -332,11 +388,41 @@ final class Relay
             for ($attempt = 0; $attempt <= $this->maxRetries; $attempt++) {
                 $startedAt = microtime(true);
 
+                // Guard veto: no retry (the condition is not transient) and no
+                // breaker failure (the provider was never asked).
                 try {
+                    $this->guardBefore($name, $request);
+                } catch (GuardException $e) {
+                    $lastError = $e;
+                    if ($trace !== null) {
+                        $trace->recordGuardBlock($name, $e);
+                    }
+                    $this->logger->warning('relay.guard.block', [
+                        'provider' => $name,
+                        'model' => $request->model,
+                        'guard' => get_class($e),
+                        'reason' => $e->getMessage(),
+                        'fallback' => $e->allowsFallback(),
+                    ]);
+
+                    if (! $e->allowsFallback()) {
+                        if ($trace !== null) {
+                            $trace->finishError($e);
+                        }
+                        $this->fireTraceHooks($trace);
+                        throw $e;
+                    }
+
+                    break;
+                }
+
+                try {
+                    $attempted = true;
                     $response = $provider->chat($request);
                     if ($breaker !== null) {
                         $breaker->recordSuccess();
                     }
+                    $this->guardAfter($name, $response->model !== '' ? $response->model : $request->model, $response->usage);
                     $durationMs = (int) round((microtime(true) - $startedAt) * 1000);
                     if ($trace !== null) {
                         $trace->recordAttemptOk($name, $attempt + 1, $durationMs, $response->usage, $response->model);
@@ -409,6 +495,17 @@ final class Relay
             throw $ex;
         }
 
+        // Nothing was actually sent: every provider was vetoed by a guard.
+        // Surface the real reason instead of a generic "all failed" — the
+        // caller needs to know whether to wait or to top up the budget.
+        if (! $attempted && $lastError instanceof GuardException && $lastError->allowsFallback()) {
+            if ($trace !== null) {
+                $trace->finishError($lastError);
+            }
+            $this->fireTraceHooks($trace);
+            throw $lastError;
+        }
+
         $ex = new RelayException('All providers failed.', 0, $lastError);
         if ($trace !== null) {
             $trace->finishError($ex);
@@ -441,6 +538,7 @@ final class Relay
 
         $lastError = null;
         $allSkipped = true;
+        $attempted = false;
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
@@ -473,6 +571,33 @@ final class Relay
                 $startedAt = microtime(true);
 
                 try {
+                    $this->guardBefore($name, $request);
+                } catch (GuardException $e) {
+                    $lastError = $e;
+                    if ($trace !== null) {
+                        $trace->recordGuardBlock($name, $e);
+                    }
+                    $this->logger->warning('relay.guard.block', [
+                        'provider' => $name,
+                        'model' => $request->model,
+                        'guard' => get_class($e),
+                        'reason' => $e->getMessage(),
+                        'fallback' => $e->allowsFallback(),
+                    ]);
+
+                    if (! $e->allowsFallback()) {
+                        if ($trace !== null) {
+                            $trace->finishError($e);
+                        }
+                        $this->fireTraceHooks($trace);
+                        throw $e;
+                    }
+
+                    break;
+                }
+
+                try {
+                    $attempted = true;
                     $gen = $provider->stream($request);
                     $first = $gen->current();
 
@@ -528,6 +653,7 @@ final class Relay
                 ]);
 
                 yield $first;
+                $streamUsage = $first->usage;
 
                 try {
                     // Delegate the rest of the stream. valid()-loop instead of
@@ -536,6 +662,9 @@ final class Relay
                     $gen->next();
                     while ($gen->valid()) {
                         $delta = $gen->current();
+                        if ($delta->usage !== null) {
+                            $streamUsage = $delta->usage;
+                        }
                         if ($trace !== null) {
                             if ($delta->usage !== null) {
                                 $trace->usage = $delta->usage;
@@ -561,6 +690,9 @@ final class Relay
                 if ($trace !== null) {
                     $trace->finishOk($name, $trace->finishReason, $trace->usage, $request->model);
                 }
+                // Access usage via the trace only when one is attached; without
+                // a trace we still saw the deltas, so carry a local copy.
+                $this->guardAfter($name, $request->model, $streamUsage);
                 $this->fireTraceHooks($trace);
 
                 return;
@@ -587,6 +719,14 @@ final class Relay
             }
             $this->fireTraceHooks($trace);
             throw $ex;
+        }
+
+        if (! $attempted && $lastError instanceof GuardException && $lastError->allowsFallback()) {
+            if ($trace !== null) {
+                $trace->finishError($lastError);
+            }
+            $this->fireTraceHooks($trace);
+            throw $lastError;
         }
 
         $ex = new RelayException('All providers failed before streaming started.', 0, $lastError);
@@ -1065,7 +1205,13 @@ final class Relay
             ));
 
             $repairRequest = $this->withMessages($request, $messages);
+
+            // Repair rounds are real, billable provider calls — they must pass
+            // the same guards, otherwise a budget cap would leak here.
+            $this->guardBefore($name, $repairRequest);
             $response = $provider->chat($repairRequest);
+            $this->guardAfter($name, $response->model !== '' ? $response->model : $request->model, $response->usage);
+
             $mergedUsage = self::mergeUsage($mergedUsage, $response->usage);
             if ($trace !== null) {
                 $trace->recordRepair($name, $attemptNo, false, $i + 1);

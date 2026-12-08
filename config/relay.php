@@ -117,6 +117,20 @@ return [
     // ],
     // 'middleware' => [],
 
+    // Call-level guards, run before/after every provider attempt. Unlike
+    // middleware they can see the provider name and the actual usage, and can
+    // veto a call. A throttled provider falls through to the next one; an
+    // exhausted budget aborts the whole chain. See docs/guardrails.md.
+    // 'guards' => [
+    //     // capacity = burst, refill_per_second = sustained rate per provider.
+    //     // Pass 'store' to share one bucket across workers (best effort).
+    //     ['type' => 'rate_limit', 'capacity' => 60, 'refill_per_second' => 1.0],
+    //     // Hard spend ceiling in USD; period = 'total' | 'day' | 'month' (UTC).
+    //     ['type' => 'budget', 'limit' => 5.0, 'period' => 'day', 'prices' => [
+    //         // 'gpt-4o' => ['input' => 2.50, 'output' => 10.00, 'protocol' => 'openai'],
+    //     ]],
+    // ],
+
     // Retrieval cache (RAG): normalize queries and cache retrieval results
     // so repeated / near-duplicate questions never hit the search backend.
     // Built with RelayFactory::cachedRetriever(); see docs/rag/retrieval-cache.md.

@@ -199,6 +199,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。sink 可套 `RedactingTraceSink`（或配置 `'redact' => true`），与出站中间件共用 `PiiRules` 一套规则做 PII 掩码。见[可观测性文档](./docs/observability.md)。
+- **限流与预算护栏** — `Guard` 在每次尝试前后运行，因此拿得到 provider 名与真实 usage。`RateLimitGuard` 是客户端令牌桶（被节流的 provider 自动降级到下一个）；`BudgetGuard` 是基于同一套 `CostEstimator` 价格表的美元硬上限（`total` / `day` / `month`，按 UTC 归零），耗尽后中止整条链。两者都可共享 `CacheStore` 跨进程。见[护栏文档](./docs/guardrails.md)。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。`streamResponse()` 在照常 yield 每个增量的同时，把整条流折成终态 `ChatResponse`（全量文本、usage、装配好的工具调用）。
@@ -235,6 +236,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化
+- [限流与预算护栏](./docs/guardrails.md) — 客户端令牌桶、美元花费硬上限、降级与中止的语义差异
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环（含流式工具调用）
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
@@ -306,6 +308,7 @@ composer test
 | `context-trimming.php` | 离线：按条数 / 字符 / token 裁剪历史 |
 | `middleware.php` | 脱敏 + 闭包中间件 |
 | `pii-redaction.php` | 离线：出站 PII 掩码 + 同一套规则同步用于 trace 落盘 |
+| `guardrails.php` | 离线：令牌桶耗尽、节流降级、预算中止（零请求发出） |
 | `batch.php` | 并发请求与单路错误隔离 |
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
