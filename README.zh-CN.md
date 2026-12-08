@@ -182,7 +182,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 ## 生产上线清单
 
 - **超时**：`timeout` / `read_timeout` 分开设，流式调大 `read_timeout`（示例见 `streaming.php`）
-- **熔断**：生产必开——`failure_threshold > 0`（如 5）+ `reset_timeout_ms`，避免上游宕机时每请求白等重试耗尽
+- **熔断**：生产必开——`failure_threshold > 0`（如 5）+ `reset_timeout_ms`，避免上游宕机时每请求白等重试耗尽；PHP-FPM 下再配 `circuit_store`（如 Redis）让状态跨请求存活，否则每请求重建 Relay 等于没开
 - **监控告警**：`onRetry` / `onFallback` 钩子接告警；PSR-3 日志的 `relay.chat.retry` 事件直接可查
 - **脱敏**：用户输入里可能有手机号/密钥，上 `RedactionMiddleware`（示例见 `middleware.php`）
 - **成本**：`usage` 记账 + 单价表进配置中心（模板见 [usage-cost.php](./examples/usage-cost.php)）；`onRetry` 记住重试也计费
@@ -199,7 +199,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。见[可观测性文档](./docs/observability.md)。
-- **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
+- **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
 - **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
@@ -234,7 +234,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [各框架接入总览](./docs/frameworks.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 一页式接入矩阵
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
-- [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After、linear / exponential 重试策略
+- [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
@@ -298,6 +298,7 @@ composer test
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
+| `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |
 | `structured-output.php` | `chatJson()` 的 JSON Schema 约束输出 |
 | `context-trimming.php` | 离线：按条数 / 字符 / token 裁剪历史 |
 | `middleware.php` | 脱敏 + 闭包中间件 |

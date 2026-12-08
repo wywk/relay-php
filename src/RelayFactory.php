@@ -67,6 +67,8 @@ use Relay\Retry\LinearRetryStrategy;
  *     'retry_strategy' => 'linear',           // 'linear' | 'exponential' | RetryStrategy instance | config array
  *     'failure_threshold' => 0,               // > 0 enables the circuit breaker
  *     'reset_timeout_ms' => 30000,
+ *     'circuit_store' => null,                 // optional CacheStore (instance|type|array): persists breaker state across requests
+ *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
  *     'timeout' => 30,                        // Guzzle timeout seconds
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
@@ -107,13 +109,22 @@ final class RelayFactory
         $retryDelayMs = isset($config['retry_delay_ms']) ? (int) $config['retry_delay_ms'] : 300;
         $retryStrategy = self::buildRetryStrategy($config, $retryDelayMs);
 
+        // Only build a circuit store when circuit breaking is actually enabled.
+        $breakerStore = null;
+        if ((isset($config['failure_threshold']) ? (int) $config['failure_threshold'] : 0) > 0
+            && isset($config['circuit_store'])) {
+            $breakerStore = CacheStoreFactory::create($config['circuit_store']);
+        }
+
         $relay = new Relay(
             isset($config['max_retries']) ? (int) $config['max_retries'] : 2,
             $retryDelayMs,
             $logger,
             isset($config['failure_threshold']) ? (int) $config['failure_threshold'] : 0,
             isset($config['reset_timeout_ms']) ? (int) $config['reset_timeout_ms'] : 30000,
-            $retryStrategy
+            $retryStrategy,
+            $breakerStore,
+            isset($config['max_retry_after_ms']) ? (int) $config['max_retry_after_ms'] : 0
         );
 
         foreach (array_values($providers) as $index => $item) {

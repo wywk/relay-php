@@ -29,6 +29,8 @@ $relay = RelayFactory::fromArray([
     'retry_strategy' => 'exponential',  // 或配置数组 / 策略实例
     'failure_threshold' => 3,
     'reset_timeout_ms' => 30000,
+    'circuit_store' => ['type' => 'redis', 'host' => '127.0.0.1'],  // 可选：熔断状态跨请求共享
+    'max_retry_after_ms' => 60000,  // 可选：429 Retry-After 上限，0 = 不限
     'timeout' => 30,
     'middleware' => [
         ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
@@ -53,6 +55,8 @@ $response = $relay->chat($chain, $request);
 | `retry_strategy` | `string\|array\|RetryStrategy` | `'linear'` | 重试策略，见下节 |
 | `failure_threshold` | `int` | `0`（关闭） | 连续失败达到该值触发熔断；`0` 表示禁用 |
 | `reset_timeout_ms` | `int` | `30000` | 熔断后的冷却时间（毫秒），到期放一次试探请求 |
+| `circuit_store` | `CacheStore\|string\|array` | `null` | 可选；熔断状态持久化后端（实例 / 类型串 / 配置数组，走 `CacheStoreFactory`）。仅在 `failure_threshold > 0` 时构建，见 [reliability.md](./reliability.md) |
+| `max_retry_after_ms` | `int` | `0`（不限） | 429 服务端 `Retry-After` 提示的毫秒上限，防止异常长等待挂死请求 |
 | `timeout` | `float` | `30.0` | 自动构建 Guzzle client 时的超时秒数 |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
@@ -83,7 +87,7 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 | `['type' => 'exponential', 'base_delay_ms' => 500, 'multiplier' => 2.0, 'max_delay_ms' => 30000, 'jitter_ratio' => 0.2]` | 指数退避，全部参数可调 |
 | `RetryStrategy` 实例 | 完全自定义，实现 `delayMs(int $attempt, ?Throwable $error): int` |
 
-**429 例外**：响应带 `Retry-After` 时，服务端指定值永远覆盖策略延迟。详见 [docs/reliability.md](./reliability.md)。
+**429 例外**：响应带 `Retry-After` 时，服务端指定值永远覆盖策略延迟；若配置了 `max_retry_after_ms`，会先被 clamp 到该上限。详见 [docs/reliability.md](./reliability.md)。
 
 ## `middleware` 条目形式
 

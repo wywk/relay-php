@@ -60,6 +60,17 @@ return [
     'failure_threshold' => 3,
     'reset_timeout_ms' => 60000,
 
+    // Optional: persist breaker state across requests/processes so the circuit
+    // survives PHP-FPM's per-request Relay rebuild. Accepts a CacheStore
+    // instance, a type string ('array'/'redis'/...) or a config array — same
+    // shapes as CacheStoreFactory::create(). Only built when failure_threshold > 0.
+    // Each process handling a request must share the SAME store (e.g. Redis).
+    // 'circuit_store' => ['type' => 'redis', 'host' => '127.0.0.1', 'prefix' => 'relay:cb:'],
+
+    // Optional: clamp a server's 429 Retry-After hint (ms) to avoid hanging on
+    // an absurd value. 0 = unlimited (server hint always wins, historical behaviour).
+    // 'max_retry_after_ms' => 60000,
+
     // Guzzle request timeout in seconds.
     'timeout' => 30,
 

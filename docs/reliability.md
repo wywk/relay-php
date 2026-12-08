@@ -226,6 +226,73 @@ ProviderErrorMapper::parseRetryAfter('1.5');  // 1500
 ProviderErrorMapper::parseRetryAfter('bad');  // null
 ```
 
+## 六·五、熔断状态跨请求持久化
+
+默认情况下，熔断器的状态（连续失败数、打开时间戳）只活在**当前 Relay 实例的内存**里。在 PHP-FPM 这类"每请求重建 Relay"的部署模式下，每次请求都是全新的熔断器，熔断形同虚设——上游已经被打挂，新请求仍会照常打过去。
+
+从 v1.27 起，可以给熔断器挂一个 `CacheStore`，让状态跨请求、跨进程共享。它复用 Relay 已有的缓存契约（array / redis / laravel / hyperf / thinkphp / psr16 六种实现 + `CacheStoreFactory`），**零新依赖**。
+
+```php
+use Relay\RelayFactory;
+
+// 数组配置：circuit_store 走 CacheStoreFactory::create()
+$relay = RelayFactory::fromArray([
+    'providers' => [/* ... */],
+    'failure_threshold' => 3,
+    'reset_timeout_ms' => 30000,
+    'circuit_store' => ['type' => 'redis', 'host' => '127.0.0.1', 'prefix' => 'relay:cb:'],
+]);
+```
+
+直接使用构造函数（追加的第 7 个参数）：
+
+```php
+use Relay\Relay;
+use Relay\Retrieval\RedisCacheStore;
+
+$relay = new Relay(
+    2, 300, null,
+    3, 30000,          // failure_threshold / reset_timeout_ms
+    null,              // retryStrategy（null = linear）
+    $sharedStore       // ← circuitStore
+);
+```
+
+**语义与边界（务必了解）：**
+
+- 每个 provider 用独立 key `relay:breaker:{name}` 存储，互不干扰。
+- 持久化的是 `failures`（连续失败数）与 `opened_at_ms`（打开的绝对时间戳，毫秒）。
+- **半开探针 `probing` 不持久化**：它是某个进程内正在飞行的请求，若一并写入，进程崩溃会让熔断永久卡死。因此每个新进程从快照恢复时都是"未探针"状态。
+- 写入是 **best-effort**：缓存读写异常一律吞掉，绝不影响被保护的请求链路。缓存挂了 = 退回进程内熔断，不会让请求失败。
+- 缓存条目 TTL 设为 `reset_timeout_ms/1000 + 60` 秒，保证冷却窗口完整；`recordSuccess()` 会立即写入 closed 状态供其它实例看到。
+- **一致性是 best-effort**：`CacheStore` 契约只有 get/set，没有 CAS；多进程同时写是"最后写入者胜"，失败计数偶尔少算。对熔断保护而言足够，不追求精确计数。
+
+业务侧通常不需要直接操作状态，但 `CircuitBreaker` 暴露了 `snapshot()` / `restore()` 供调试与测试：
+
+```php
+$breaker = new \Relay\CircuitBreaker(3, 30000);
+$breaker->restore(['failures' => 2, 'opened_at_ms' => 1700000000000.0]);
+$state = $breaker->snapshot(); // ['failures' => 2, 'opened_at_ms' => 1700000000000.0]
+```
+
+> **使用前提**：每次请求重建 Relay 时，必须传入**同一个共享 store**（如同一个 Redis 实例）。若每个请求都 `new ArrayCache()`，则各请求状态隔离，等于没开持久化。`ArrayCache` 仅适合单进程 / CLI / 测试。
+
+## 六·六、Retry-After 上限
+
+服务端可能返回异常大的 `Retry-After`（如 `3600` 秒），若照单全收会让请求挂死一小时。用 `max_retry_after_ms` 给这个提示加一个上限（毫秒）：
+
+```php
+$relay = RelayFactory::fromArray([
+    'providers' => [/* ... */],
+    'max_retries' => 2,
+    'max_retry_after_ms' => 60000,   // 服务端提示超过 60s 时按 60s 等待
+]);
+```
+
+- 默认 `0` = 不限，保持历史行为（服务端提示永远优先）；
+- 仅在 429 且解析出 `Retry-After` 时生效，其它失败仍走重试策略；
+- 最后一次重试不等待——上限不会改变这条边界。
+
 ## 七、监控联动与日志字段
 
 `onRetry` 钩子的 `$delayMs` 就是实际等待时间（429 场景为 `Retry-After` 的值）；重试日志（`relay.chat.retry` / `relay.stream.retry` / `relay.chat_json.retry`）额外包含：

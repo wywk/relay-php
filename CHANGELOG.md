@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.27.0] - 2026-12-08
+
+### Added — 重试熔断升级（熔断状态跨请求持久化 / Retry-After 上限）
+
+- `CircuitBreaker` 新增 `snapshot()` / `restore()`：导出/恢复 `failures` 与 `opened_at_ms`；`probing`（半开探针）刻意不持久化，避免进程崩溃导致熔断永久卡死。损坏/畸形缓存条目被安全忽略；closed 快照（`opened_at_ms = null`）可把 open 状态恢复回 closed。
+- `CircuitBreaker` 构造函数追加两个可选参数 `?CacheStore $store`、`string $stateKey` 与可注入 `?callable $clock`：构造即恢复，每次状态变更后 best-effort 写回（读写异常一律吞掉，不影响请求链路）。每个 provider 用独立 key `relay:breaker:{name}`，条目 TTL = `reset_timeout_ms/1000 + 60` 秒。
+- 复用既有 `CacheStore` 契约（array/redis/laravel/hyperf/thinkphp/psr16 + `CacheStoreFactory`），零新依赖；一致性为 best-effort（无 CAS，最后写入者胜），文档已明确标注。
+- `Relay` 构造函数追加两个可选参数 `?CacheStore $breakerStore`（第 7）与 `int $maxRetryAfterMs`（第 8）；429 的 `Retry-After` 提示可被 clamp 到上限（默认 `0` = 不限，保持旧行为）。
+- `RelayFactory::fromArray()` 新增 `circuit_store`（仅 `failure_threshold > 0` 时构建）与 `max_retry_after_ms` 两个配置键。
+- 更新 `docs/reliability.md`、`docs/configuration.md`、配置模板与中英 README；新增 `tests/CircuitPersistenceTest.php` 13 个用例（快照/恢复、畸形负载、跨实例共享、best-effort 降级、探针不持久化、双 Relay 共享、工厂接线、Retry-After 上限）。全量 425 tests / 1270 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.26.0] - 2026-12-08
 
 ### Added — RAG 再进阶（查询改写 / 元数据过滤 / 引用面包屑 / 注入隔离）

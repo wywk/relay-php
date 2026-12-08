@@ -10,6 +10,7 @@ use GuzzleHttp\Promise\Utils;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Relay\Contracts\AsyncProvider;
+use Relay\Contracts\CacheStore;
 use Relay\Contracts\Middleware;
 use Relay\Contracts\Provider;
 use Relay\Contracts\RetryStrategy;
@@ -52,6 +53,12 @@ final class Relay
     /** @var array<string, CircuitBreaker> */
     private array $breakers = [];
 
+    /** @var CacheStore|null durable store for breaker state (cross-request) */
+    private ?CacheStore $breakerStore;
+
+    /** @var int upper bound on server-supplied Retry-After, in ms; 0 = unlimited */
+    private int $maxRetryAfterMs;
+
     /** @var list<callable> notified before each retry: fn(string $provider, int $attempt, \Throwable $error, int $delayMs) */
     private array $retryHooks = [];
 
@@ -70,12 +77,16 @@ final class Relay
         ?LoggerInterface $logger = null,
         int $failureThreshold = 0,
         int $resetTimeoutMs = 30000,
-        ?RetryStrategy $retryStrategy = null
+        ?RetryStrategy $retryStrategy = null,
+        ?CacheStore $breakerStore = null,
+        int $maxRetryAfterMs = 0
     ) {
         $this->maxRetries = $maxRetries;
         $this->logger = $logger ?? new NullLogger();
         $this->failureThreshold = $failureThreshold;
         $this->resetTimeoutMs = $resetTimeoutMs;
+        $this->breakerStore = $breakerStore;
+        $this->maxRetryAfterMs = max(0, $maxRetryAfterMs);
         // Default preserves the historical fixed-delay behaviour exactly.
         $this->retryStrategy = $retryStrategy ?? new LinearRetryStrategy($retryDelayMs);
     }
@@ -254,7 +265,9 @@ final class Relay
         }
 
         if ($e instanceof RateLimitException && $e->retryAfterMs !== null) {
-            return $e->retryAfterMs;
+            $delay = max(0, $e->retryAfterMs);
+
+            return $this->maxRetryAfterMs > 0 ? min($delay, $this->maxRetryAfterMs) : $delay;
         }
 
         return max(0, $this->retryStrategy->delayMs($attempt, $e));
@@ -906,7 +919,15 @@ final class Relay
         }
 
         if (! isset($this->breakers[$name])) {
-            $this->breakers[$name] = new CircuitBreaker($this->failureThreshold, $this->resetTimeoutMs);
+            $stateKey = $this->breakerStore !== null
+                ? 'relay:breaker:'.$name
+                : '';
+            $this->breakers[$name] = new CircuitBreaker(
+                $this->failureThreshold,
+                $this->resetTimeoutMs,
+                $this->breakerStore,
+                $stateKey
+            );
         }
 
         return $this->breakers[$name];
