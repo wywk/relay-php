@@ -168,13 +168,20 @@ $ai = $ai->withRetriever($chain);
 
 ```php
 $result = $ai->answerWithContext('怎么退货？', null, null, [], [
-    'max_context_tokens' => 2000,  // 按相关性取前几条，超出即停；0 = 不限制
-    'locale' => 'zh',              // 默认 zh；传 en 得到英文版引用指令
+    'max_context_tokens' => 2000,  // 0 = 不限制
+    'max_items' => 5,              // 0 = 不限制
+    'max_source_chars' => 1200,    // 0 = 不限制；按 Unicode 字符安全截断
+    'dedupe_threshold' => 0.85,    // 0 = 只去完全重复；0~1 控制近重复过滤
+    'diversity' => 0.2,            // 0~1；适度降低重叠切片占位
+    'on_empty' => 'refuse',        // model（默认，兼容旧行为）| refuse
+    'locale' => 'zh',              // 默认 zh；传 en 得到英文版拒答/引用指令
 ]);
 // $result['sources'] 只包含真正进入 prompt 的条目，编号与 [n] 一一对应
 ```
 
-资料按检索相关性排序，逐条累加 token 估算（复用 `MessageWindow::estimateTokens()`：中文一字一 token、ASCII 四字一 token），超预算即停止，且至少保留一条。默认 system 指令会要求模型用 `[n]` 标注引用来源，返回的 `sources` 已同步截断，前端渲染的脚标与模型引用对得上。
+上下文打包由 `ContextPacker` 完成：先去掉空内容和完全重复片段，再按“相关性 − 多样性惩罚”选择候选，最后恢复检索顺序渲染引用。token 仍复用 `MessageWindow::estimateTokens()` 估算；超预算的后续条目会被跳过，让更小的相关片段有机会补位，但至少保留一条非空资料。近重复使用与语言无关的字符二元组 Jaccard 相似度，默认关闭（`dedupe_threshold=0`），需要时再开启。
+
+`on_empty=refuse` 时，如果检索或打包后没有任何资料，直接返回本地拒答文案，不调用模型；也可用 `empty_answer` 自定义文案。默认仍是 `model`，保持旧调用行为不变。
 
 ## 5. 从文件入库：文档加载器
 
@@ -231,10 +238,10 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 | `min_score` | 0.01 | 相似度下限；默认已过滤完全无关的正交结果 |
 | `index` | `default` | 命名空间。多知识库共用一个 Milvus collection 时必填不同值 |
 
-- **重新入库**：id 用 `sha1(index + source + chunk_index)` 生成，同一文档重复 ingest 是覆盖，可以放心重跑。
+- **重新入库**：id 用 `sha1(index + source + chunk_index)` 生成，同一文档重复 ingest 是覆盖；文档变短或清空时，旧切片会从向量库和 BM25 索引删除。配置了 `bm25_store` 时，重启后也能根据持久化索引识别旧切片；未配置持久化索引时，跨进程清理范围限于当前进程已知的文档行。
 - **维度一致**：`min_score` 的余弦相似度与向量维度无关，但 embedder 和向量库的 `dimension` 必须一致（Milvus 建表时定死）。
 - **DeepSeek 没有 embeddings 接口**：生成继续用 DeepSeek，向量化换智谱 / 硅基流动 / 百炼 / Ollama。
-- **空检索结果**：`answerWithContext()` 会把问题原样发给模型并带上"资料不足说不知道"的 system 提示，不会凭空编造上下文。
+- **空检索结果**：默认会把问题原样发给模型并带上“资料不足说不知道”的 system 提示；生产环境可设 `on_empty=refuse`，无资料时直接本地拒答，节省一次模型调用并避免自由发挥。
 
 ## 8. 相关文档
 

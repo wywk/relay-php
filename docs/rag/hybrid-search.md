@@ -70,7 +70,7 @@ $hybrid = RelayFactory::hybridRetriever([
 ]);
 ```
 
-`BM25Index::toArray()` / `fromArray()` 负责序列化（含 version 字段，向前兼容），tokenizer 闭包不序列化——重建时用同一份 `bm25_options` 即可。持久化写入失败会被静默忽略，不影响检索本身。
+`BM25Index::toArray()` / `fromArray()` 负责序列化（当前 version=2，含 `phrase_boost`；读取旧 version=1 索引仍按最佳努力恢复），tokenizer 闭包不序列化——重建时用同一份 `bm25_options` 即可。持久化写入失败会被静默忽略，不影响检索本身。
 
 ### 显式文档行 / 预建索引
 
@@ -98,7 +98,7 @@ $$
 - 融合只看**名次、不看原始分数**，所以向量相似度（0–1）和 BM25 分（可 >1）两个不同量纲无需归一化。
 - 返回行保留胜出一路的 `id`/`text`/`metadata`，`score` 换成 RRF 融合分；两路原分存进 `metadata['vector_score']` / `metadata['bm25_score']` 便于调试。
 
-**名次相同时按 id tie-break**（字典序），这是确定性的——同名次的两条谁在前不代表相关性差异。
+**RRF 同分时**先用两路原始分数各自做 min-max 归一化后的加权证据分 tie-break，仍同分才按 id（字典序）。原始分数不参与 RRF 主排序，只在完全同分时避免“精确订单号命中”被任意 id 顺序压后；结果仍然确定。
 
 ## 四、配置项
 
@@ -113,7 +113,7 @@ $$
 | `over_fetch` | `4` | 每路先召回 `top_k × over_fetch` 条再融合 |
 | `rrf_k` | `60` | RRF 名次常数 |
 | `vector_weight` / `bm25_weight` | `1.0` | 两路权重；如重物化检索可设 `bm25_weight` 更高 |
-| `bm25_options` | — | `['k1'=>1.5, 'b'=>0.75]`，BM25 参数 |
+| `bm25_options` | — | `['k1'=>1.5, 'b'=>0.75, 'phrase_boost'=>0.15]`，BM25 参数；`phrase_boost=0` 可关闭精确短语加分 |
 | `on_hybrid_error` | — | `callable(\Throwable $e, string $stage)`，`stage` 为 `vector`/`bm25` |
 
 ## 五、降级组合建议
@@ -133,6 +133,8 @@ $$
 
 ## 六、实现说明
 
-- **分词**：单个汉字 + ASCII 单词/数字，`strtolower` 仅影响 ASCII（中文 UTF-8 字节不变），`preg_match_all(.../u)` 切分——中英文、订单号 `ORD-2024-8891` 都能正确切词，无需 mbstring。
-- **BM25 公式**：Okapi 标准式，IDF = `ln(1 + (N - df + 0.5)/(df + 0.5))`，词频含 `k1`/`b` 长度归一化；`add()` 同 id 覆盖会正确更新 df 与文档总词数。
+- **分词**：默认同时索引汉字单字、相邻汉字二元词、ASCII 单词/数字，以及 `ORD-2024-8891` 这类完整标识符和它的分段。单字保召回、二元词提精度、完整标识符强化精确命中；全部纯 PHP，无需 mbstring 或 jieba。
+- **精确短语加分**：查询与文档归一化后存在连续短语时，额外加 `phrase_boost`（默认 `0.15`，设为 `0` 关闭）。它只奖励已经命中 BM25 词项的文档，不会把完全无关文档带进结果。
+- **BM25 公式**：Okapi 标准式，IDF = `ln(1 + (N - df + 0.5)/(df + 0.5))`，词频含 `k1`/`b` 长度归一化；`add()` 同 id 覆盖、`delete()` 删除都会正确更新 df 与文档总词数。
+- **索引维护**：`rows()` 可导出标准检索行，`delete($id)` 可删除单条。KnowledgeBase 重入库时会用它们清理已经消失的旧切片。
 - **id 一致性**：KnowledgeBase 用 `sha1(index|source|chunk_index)` 作为 id，BM25 行与向量库共用同一 id，融合去重依赖这一点——若你自建 BM25 行，请确保 id 与向量检索返回的一致。

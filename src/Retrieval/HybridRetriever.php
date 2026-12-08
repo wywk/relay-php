@@ -25,7 +25,8 @@ use Relay\Exceptions\RelayException;
  *
  * Each returned row keeps the winning stage's id/text/metadata; `score` is the
  * RRF fusion score and the originals are exposed under
- * metadata['vector_score'] / metadata['bm25_score'] for debugging.
+ * metadata['vector_score'] / metadata['bm25_score'] for debugging. Exact RRF
+ * ties are broken by weighted min-max-normalised stage evidence, then by id.
  */
 final class HybridRetriever implements Retriever
 {
@@ -140,7 +141,9 @@ final class HybridRetriever implements Retriever
      */
     private function fuse(array $vectorRows, array $bm25Rows, int $topK): array
     {
-        $fused = []; // id => ['score' => float, 'row' => array, 'vector_score' => ?, 'bm25_score' => ?]
+        $fused = []; // id => ['score' => float, 'row' => array, 'vector_score' => ?, 'bm25_score' => ?, 'tie_break' => float]
+        $vectorEvidence = $this->normalizedEvidence($vectorRows);
+        $bm25Evidence = $this->normalizedEvidence($bm25Rows);
 
         foreach ($vectorRows as $rank => $row) {
             $id = isset($row['id']) ? (string) $row['id'] : '';
@@ -154,9 +157,11 @@ final class HybridRetriever implements Retriever
                     'row' => $row,
                     'vector_score' => isset($row['score']) ? $row['score'] : 0.0,
                     'bm25_score' => isset($row['metadata']['bm25_score']) ? $row['metadata']['bm25_score'] : null,
+                    'tie_break' => 0.0,
                 ];
             }
             $fused[$id]['score'] += $contribution;
+            $fused[$id]['tie_break'] += $this->vectorWeight * ($vectorEvidence[$id] ?? 0.0);
         }
 
         foreach ($bm25Rows as $rank => $row) {
@@ -171,9 +176,11 @@ final class HybridRetriever implements Retriever
                     'row' => $row,
                     'vector_score' => isset($row['metadata']['vector_score']) ? $row['metadata']['vector_score'] : null,
                     'bm25_score' => isset($row['score']) ? $row['score'] : 0.0,
+                    'tie_break' => 0.0,
                 ];
             }
             $fused[$id]['score'] += $contribution;
+            $fused[$id]['tie_break'] += $this->bm25Weight * ($bm25Evidence[$id] ?? 0.0);
             if ($fused[$id]['bm25_score'] === null && isset($row['score'])) {
                 $fused[$id]['bm25_score'] = $row['score'];
             }
@@ -181,7 +188,10 @@ final class HybridRetriever implements Retriever
 
         $list = array_values($fused);
         usort($list, static function (array $a, array $b): int {
-            if ($a['score'] === $b['score']) {
+            if (abs($a['score'] - $b['score']) < 1e-12) {
+                if ($a['tie_break'] !== $b['tie_break']) {
+                    return $a['tie_break'] > $b['tie_break'] ? -1 : 1;
+                }
                 return strcmp((string) ($a['row']['id'] ?? ''), (string) ($b['row']['id'] ?? ''));
             }
 
@@ -204,6 +214,46 @@ final class HybridRetriever implements Retriever
         }
 
         return $out;
+    }
+
+    /**
+     * Normalise one stage's raw scores to 0..1 for tie-breaking only. RRF
+     * remains the primary score because vector and BM25 scales are not
+     * comparable; this evidence merely avoids arbitrary id ordering when two
+     * documents receive exactly the same fused rank contribution.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return array<string, float>
+     */
+    private function normalizedEvidence(array $rows): array
+    {
+        $scores = [];
+        $min = null;
+        $max = null;
+        foreach ($rows as $row) {
+            $id = isset($row['id']) ? (string) $row['id'] : '';
+            $score = isset($row['score']) ? (float) $row['score'] : 0.0;
+            if ($id === '') {
+                continue;
+            }
+            $scores[$id] = $score;
+            $min = $min === null ? $score : min($min, $score);
+            $max = $max === null ? $score : max($max, $score);
+        }
+
+        if ($scores === [] || $min === null || $max === null) {
+            return [];
+        }
+        if ($max <= $min) {
+            return array_map(static function (): float { return 1.0; }, $scores);
+        }
+
+        $range = $max - $min;
+        foreach ($scores as $id => $score) {
+            $scores[$id] = ($score - $min) / $range;
+        }
+
+        return $scores;
     }
 
     private function reportError(\Throwable $e, string $stage): void

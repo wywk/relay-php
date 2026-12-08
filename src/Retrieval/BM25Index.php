@@ -31,13 +31,16 @@ use Relay\Exceptions\RelayException;
  */
 final class BM25Index
 {
-    private const SERIAL_VERSION = 1;
+    private const SERIAL_VERSION = 2;
 
     /** @var float */
     private float $k1;
 
     /** @var float */
     private float $b;
+
+    /** @var float bonus for an exact normalized phrase occurrence (0 disables it) */
+    private float $phraseBoost;
 
     /** @var ?callable(string): list<string> */
     private $tokenizer;
@@ -53,13 +56,17 @@ final class BM25Index
     /**
      * @param list<array{id: string, text: string, metadata: array<string, mixed>, score?: float}> $rows
      * @param array<string, mixed> $options k1 (default 1.5), b (default 0.75),
-     *        tokenizer (optional callable(string): list<string>, default is
-     *        per-Han-character + ASCII words/numbers)
+     *        phrase_boost (default 0.15), tokenizer (optional
+     *        callable(string): list<string>, default is Han unigrams +
+     *        adjacent Han bigrams + ASCII words/numbers/identifiers)
      */
     public function __construct(array $rows = [], array $options = [])
     {
         $this->k1 = isset($options['k1']) ? (float) $options['k1'] : 1.5;
         $this->b = isset($options['b']) ? max(0.0, min(1.0, (float) $options['b'])) : 0.75;
+        $this->phraseBoost = isset($options['phrase_boost'])
+            ? max(0.0, (float) $options['phrase_boost'])
+            : 0.15;
         $this->tokenizer = isset($options['tokenizer']) && is_callable($options['tokenizer'])
             ? $options['tokenizer']
             : null;
@@ -83,6 +90,7 @@ final class BM25Index
             'version' => self::SERIAL_VERSION,
             'k1' => $this->k1,
             'b' => $this->b,
+            'phrase_boost' => $this->phraseBoost,
             'docs' => $this->docs,
             'df' => $this->df,
             'total_tokens' => $this->totalTokens,
@@ -106,6 +114,9 @@ final class BM25Index
         }
         if (isset($data['b']) && is_numeric($data['b'])) {
             $index->b = max(0.0, min(1.0, (float) $data['b']));
+        }
+        if (isset($data['phrase_boost']) && is_numeric($data['phrase_boost'])) {
+            $index->phraseBoost = max(0.0, (float) $data['phrase_boost']);
         }
 
         $docs = isset($data['docs']) && is_array($data['docs']) ? $data['docs'] : [];
@@ -174,6 +185,51 @@ final class BM25Index
     }
 
     /**
+     * Remove one document and update document frequencies / length totals.
+     * Returns false when the id did not exist.
+     */
+    public function delete(string $id): bool
+    {
+        if (! isset($this->docs[$id])) {
+            return false;
+        }
+
+        foreach (array_count_values($this->docs[$id]['tokens']) as $token => $count) {
+            if (isset($this->df[$token])) {
+                $this->df[$token]--;
+                if ($this->df[$token] <= 0) {
+                    unset($this->df[$token]);
+                }
+            }
+        }
+        $this->totalTokens -= count($this->docs[$id]['tokens']);
+        unset($this->docs[$id]);
+
+        return true;
+    }
+
+    /**
+     * Return standard retrieval rows for the indexed documents. Scores are
+     * zero because BM25 scores are query-dependent.
+     *
+     * @return list<array{id: string, score: float, text: string, metadata: array<string, mixed>}>
+     */
+    public function rows(): array
+    {
+        $rows = [];
+        foreach ($this->docs as $doc) {
+            $rows[] = [
+                'id' => $doc['id'],
+                'score' => 0.0,
+                'text' => $doc['text'],
+                'metadata' => $doc['metadata'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
      * @return list<array{id: string, score: float, text: string, metadata: array<string, mixed>}>
      */
     public function search(string $query, int $topK = 5): array
@@ -186,6 +242,7 @@ final class BM25Index
         if ($queryTokens === []) {
             return [];
         }
+        $queryPhrase = self::normalizePhrase($query);
 
         $n = count($this->docs);
         $avgLen = $this->totalTokens / $n;
@@ -213,6 +270,10 @@ final class BM25Index
 
             if ($score <= 0.0) {
                 continue;
+            }
+            if ($this->phraseBoost > 0.0 && $queryPhrase !== ''
+                && strpos(self::normalizePhrase($doc['text']), $queryPhrase) !== false) {
+                $score += $this->phraseBoost;
             }
 
             $metadata = $doc['metadata'];
@@ -264,12 +325,49 @@ final class BM25Index
     private static function defaultTokens(string $text): array
     {
         $lower = strtolower($text);
-        if (preg_match_all('/[\p{Han}]|[a-z0-9]+/u', $lower, $matches) === false) {
-            return [];
+        $tokens = [];
+
+        // Keep a hyphen/underscore identifier as one rare token (improves
+        // exact order/model lookups), while also indexing its components so
+        // partial queries such as "8891" still match.
+        if (preg_match_all('/[a-z0-9]+(?:[-_][a-z0-9]+)*/u', $lower, $asciiMatches)) {
+            foreach ($asciiMatches[0] as $term) {
+                $tokens[] = $term;
+                if (strpos($term, '-') !== false || strpos($term, '_') !== false) {
+                    foreach (preg_split('/[-_]+/', $term, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $part) {
+                        $tokens[] = $part;
+                    }
+                }
+            }
         }
 
-        return array_values(array_filter($matches[0], static function (string $token): bool {
-            return $token !== '';
-        }));
+        // Han unigrams preserve the historical recall; adjacent bigrams add
+        // word-boundary signal without requiring jieba/mbstring.
+        if (preg_match_all('/\p{Han}+/u', $lower, $hanMatches)) {
+            foreach ($hanMatches[0] as $run) {
+                $chars = preg_split('//u', $run, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+                foreach ($chars as $char) {
+                    $tokens[] = $char;
+                }
+                for ($i = 0, $n = count($chars) - 1; $i < $n; $i++) {
+                    $tokens[] = $chars[$i].$chars[$i + 1];
+                }
+            }
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Compact phrase form used only for the exact-occurrence bonus. Removing
+     * punctuation/case makes "ORD-2024-8891" and "ord 2024 8891" comparable,
+     * while strpos() remains byte-safe for exact UTF-8 substrings.
+     */
+    private static function normalizePhrase(string $text): string
+    {
+        $lower = strtolower($text);
+        $normalized = preg_replace('/[^\p{Han}a-z0-9]+/u', '', $lower);
+
+        return $normalized === false ? '' : $normalized;
     }
 }

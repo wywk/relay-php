@@ -96,6 +96,27 @@ final class HybridSearchTest extends TestCase
         self::assertSame(1, $hybrid->getStats()['fusions']);
     }
 
+    public function testRrfTieBreakUsesStageScoreEvidence(): void
+    {
+        $vector = new ClosureRetriever(static function (string $q, array $o): array {
+            return [
+                ['id' => 'faq', 'score' => 0.5, 'text' => 'generic match', 'metadata' => []],
+                ['id' => 'order', 'score' => 0.5, 'text' => 'ORD-2024-8891', 'metadata' => []],
+            ];
+        });
+        $bm25 = new BM25Index([
+            ['id' => 'faq', 'text' => 'ORD-2024-8891 generic', 'metadata' => []],
+            ['id' => 'order', 'text' => 'ORD-2024-8891 ORD-2024-8891 exact', 'metadata' => []],
+        ]);
+        $hybrid = new HybridRetriever($vector, $bm25, ['top_k' => 2, 'over_fetch' => 1]);
+
+        // Both documents appear at rank #2/#1 in opposite stages, so RRF is
+        // tied. The much stronger BM25 evidence must break the tie.
+        $out = $hybrid->retrieve('ORD-2024-8891');
+        self::assertSame('order', $out[0]['id']);
+        self::assertEqualsWithDelta($out[0]['score'], $out[1]['score'], 0.00000001);
+    }
+
     public function testWeightsCanFavorKeywordStage(): void
     {
         $vector = new ClosureRetriever(static function (string $q, array $o): array {

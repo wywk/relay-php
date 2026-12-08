@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.23.0] - 2026-12-08
+
+### Added — RAG 质量精修
+
+- BM25 默认分词升级：汉字单字 + 相邻二元词、ASCII 单词/数字、`ORD-2024-8891` 这类完整标识符及其分段；新增可配置的精确短语加分 `phrase_boost`（默认 `0.15`，`0` 关闭）。序列化版本升级为 2，读取旧 version=1 索引仍按最佳努力恢复。
+- RRF 完全同分时增加归一化证据分 tie-break：只用两路原始分数各自 min-max 归一化后的加权值决定顺序，避免精确关键词命中因 id 字典序被压后；RRF 主排序规则不变。
+- 新增 `ContextPacker`：上下文完全去重、可选近重复过滤（字符二元组 Jaccard）、MMR 多样性选择、Unicode 安全单来源截断、`max_items` 与 token 预算；超预算的后续条目会跳过而不是阻断，引用编号始终与返回 sources 对齐。
+- `answerWithRetriever()` / `answerWithContext()` 新增 `on_empty=refuse` 与 `empty_answer`：无可用证据时直接本地拒答，不调用模型；默认 `on_empty=model`，保持旧行为。
+- KnowledgeBase 重入库清理：文档变短或清空时删除已消失的旧切片，同步更新向量库、内存文档行与 BM25 索引；配置 `bm25_store` 时重启后也能识别旧切片。新增 `BM25Index::delete()` / `rows()` 支持索引维护。
+- 新增 `tests/RagQualityTest.php` 13 个离线用例，并补充 version=1 索引恢复与 RRF 同分排序回归；全量 372 tests / 1134 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。更新混合检索、知识库、配置模板及中英 README。
+
 ## [1.17.0] - 2026-12-04
 
 ### Added — Prompt Caching（提示词缓存）

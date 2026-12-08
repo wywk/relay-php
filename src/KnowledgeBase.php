@@ -95,22 +95,46 @@ final class KnowledgeBase
     public function ingest(array $documents): int
     {
         $chunks = [];
+        $expectedBySource = [];
         foreach ($documents as $document) {
             if (! $document instanceof Document) {
                 throw new RelayException('KnowledgeBase::ingest() expects a list of Relay\\DTO\\Document objects.');
             }
+            $ordinal = 0;
             foreach ($this->splitter->split($document) as $chunk) {
-                $chunks[] = $chunk;
+                $source = $this->sourceOf($chunk);
+                $chunkIndex = isset($chunk->metadata['chunk_index'])
+                    ? (int) $chunk->metadata['chunk_index']
+                    : $ordinal;
+                $chunk->metadata['source'] = $source;
+                $chunk->metadata['chunk_index'] = $chunkIndex;
+                $id = sha1($this->index.'|'.$source.'|'.$chunkIndex);
+                $chunks[] = ['document' => $chunk, 'id' => $id, 'source' => $source];
+                $expectedBySource[$source][$id] = true;
+                $ordinal++;
+            }
+            // An emptied document still needs cleanup when the splitter
+            // produces no chunks; record its source explicitly.
+            if ($ordinal === 0) {
+                $source = isset($document->metadata['source']) && is_string($document->metadata['source'])
+                    && $document->metadata['source'] !== ''
+                    ? $document->metadata['source']
+                    : $document->id();
+                $expectedBySource[$source] = [];
             }
         }
 
         if ($chunks === []) {
+            $this->removeStaleChunks($expectedBySource);
+            if ($this->bm25Store !== null && $this->bm25Index !== null) {
+                $this->persistBm25();
+            }
             return 0;
         }
 
         $texts = [];
-        foreach ($chunks as $chunk) {
-            $texts[] = $chunk->content;
+        foreach ($chunks as $entry) {
+            $texts[] = $entry['document']->content;
         }
 
         $vectors = $this->embedder->embed($texts)->vectors;
@@ -122,17 +146,11 @@ final class KnowledgeBase
             ));
         }
 
-        foreach ($chunks as $i => $chunk) {
-            $source = isset($chunk->metadata['source']) && is_string($chunk->metadata['source'])
-                ? $chunk->metadata['source']
-                : $chunk->id();
-            $chunkIndex = isset($chunk->metadata['chunk_index'])
-                ? (int) $chunk->metadata['chunk_index']
-                : $i;
-
-            $id = sha1($this->index.'|'.$source.'|'.$chunkIndex);
+        foreach ($chunks as $i => $entry) {
+            /** @var Document $chunk */
+            $chunk = $entry['document'];
             $this->store->upsert(
-                $id,
+                $entry['id'],
                 $vectors[$i],
                 [
                     'index' => $this->index,
@@ -140,39 +158,85 @@ final class KnowledgeBase
                     'metadata' => $chunk->metadata,
                 ]
             );
+        }
 
-            // Retain a keyword-indexable row with the same id for hybrid search.
-            $this->documentRows[$id] = [
-                'id' => $id,
+        // Re-ingesting a shorter document must remove chunks that no longer
+        // exist. With a durable BM25 store this also works after a restart;
+        // without one, cleanup is limited to rows seen by this process.
+        $this->removeStaleChunks($expectedBySource);
+
+        foreach ($chunks as $entry) {
+            /** @var Document $chunk */
+            $chunk = $entry['document'];
+            $row = [
+                'id' => $entry['id'],
                 'score' => 0.0,
                 'text' => $chunk->content,
                 'metadata' => $chunk->metadata,
             ];
+            $this->documentRows[$entry['id']] = $row;
+            if ($this->bm25Index !== null) {
+                $this->bm25Index->add($row);
+            }
         }
 
-        // Keep the keyword index in sync. add() is idempotent by id, so
-        // re-adding all retained rows is safe and covers updates to existing
-        // documents. When a durable store is configured, materialize and
-        // persist the index right after ingestion so a later process can
-        // restore it. Persistence failures never break ingestion itself.
         if ($this->bm25Store !== null) {
+            // Materialise the index before the first persist so a later
+            // process can restore both new and retained documents.
             if ($this->bm25Index === null) {
-                $this->bm25Index = BM25Index::fromArray(
-                    is_array($this->bm25Store->get($this->bm25Key)) ? $this->bm25Store->get($this->bm25Key) : [],
-                    $this->bm25Options
-                );
-            }
-            foreach ($this->documentRows as $row) {
-                $this->bm25Index->add($row);
+                $this->bm25Index();
             }
             $this->persistBm25();
-        } elseif ($this->bm25Index !== null) {
-            foreach ($this->documentRows as $row) {
-                $this->bm25Index->add($row);
-            }
         }
 
         return count($chunks);
+    }
+
+    /**
+     * @param array<string, array<string, true>> $expectedBySource
+     */
+    private function removeStaleChunks(array $expectedBySource): void
+    {
+        if ($expectedBySource === []) {
+            return;
+        }
+
+        if ($this->bm25Store !== null && $this->bm25Index === null) {
+            $this->bm25Index();
+        }
+
+        $existing = $this->documentRows;
+        if ($this->bm25Index !== null) {
+            foreach ($this->bm25Index->rows() as $row) {
+                if (! isset($existing[$row['id']])) {
+                    $existing[$row['id']] = $row;
+                }
+            }
+        }
+
+        foreach ($expectedBySource as $source => $expectedIds) {
+            foreach ($existing as $id => $row) {
+                $rowSource = isset($row['metadata']['source']) && is_string($row['metadata']['source'])
+                    ? $row['metadata']['source']
+                    : null;
+                if ($rowSource !== $source || isset($expectedIds[$id])) {
+                    continue;
+                }
+                $this->store->delete($id);
+                if ($this->bm25Index !== null) {
+                    $this->bm25Index->delete($id);
+                }
+                unset($this->documentRows[$id], $existing[$id]);
+            }
+        }
+    }
+
+    private function sourceOf(Document $chunk): string
+    {
+        return isset($chunk->metadata['source']) && is_string($chunk->metadata['source'])
+            && $chunk->metadata['source'] !== ''
+            ? $chunk->metadata['source']
+            : $chunk->id();
     }
 
     /**

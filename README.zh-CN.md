@@ -210,13 +210,13 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
-- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；零新增依赖，已有的检索缓存可以直接叠加。
+- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
 - **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
 - **Rerank 重排序** — 向量召回后二次精排：over-fetch 候选 → 逐条重打分 → 取最相关的 top_k；Cohere 兼容 `/rerank` 端点（硅基流动/百度/自托管）或零依赖关键词兜底；字段原样透传、精排失败自动降级为向量排序，缓存包外层可省掉按次计费。
-- **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；补订单号/型号/数字/专有名词等精确 token 命中，权重与 top_k 可配，单路故障自动降级为另一路，零依赖、不依赖 mbstring。
+- **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；默认分词联合汉字单字/二元词、ASCII 词、完整标识符及分段，并加入精确短语加分，补订单号/型号/数字/专有名词命中；权重与 top_k 可配，单路故障自动降级，零依赖、不依赖 mbstring。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 

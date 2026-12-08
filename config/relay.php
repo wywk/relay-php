@@ -197,5 +197,8 @@ return [
     //     'index' => 'faq',                  // namespace when sharing one vector store
     //     'top_k' => 5,
     //     'min_score' => 0.01,               // filters out unrelated (orthogonal) hits
+    //     // Optional durable BM25 index + tokenizer tuning:
+    //     // 'bm25_store' => 'redis',
+    //     // 'bm25_options' => ['k1' => 1.5, 'b' => 0.75, 'phrase_boost' => 0.15],
     // ],
 ];

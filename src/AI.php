@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relay;
 
 use Relay\Agent\AgentRunner;
+use Relay\Context\ContextPacker;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\DTO\BatchResult;
 use Relay\DTO\ChatRequest;
@@ -509,6 +510,15 @@ final class AI
         $context = $formatted['context'];
         $keptSources = $formatted['sources'];
 
+        if ($context === '' && strtolower((string) ($contextOptions['on_empty'] ?? 'model')) === 'refuse') {
+            $locale = isset($contextOptions['locale']) ? (string) $contextOptions['locale'] : 'zh';
+            $answer = isset($contextOptions['empty_answer']) && is_string($contextOptions['empty_answer'])
+                ? $contextOptions['empty_answer']
+                : self::emptyContextAnswer($locale);
+
+            return ['answer' => $answer, 'sources' => []];
+        }
+
         $prompt = $context === ''
             ? $question
             : "参考资料：\n{$context}\n\n问题：{$question}";
@@ -534,50 +544,27 @@ final class AI
     }
 
     /**
-     * Render retrieved rows into the context block, with an optional token
-     * budget. Rows are already ordered by relevance, so budgeting keeps the
-     * best ones and stops at the first that would overflow. References are
-     * renumbered consecutively over the rows actually included, so the [n]
-     * markers line up with the returned sources.
+     * Render retrieved rows into the context block. Selection handles exact
+     * deduplication, optional near-duplicate/diversity control, per-source
+     * truncation and token budgeting; references are renumbered over the rows
+     * actually included so [n] always matches the returned sources.
      *
      * @param list<array<string, mixed>> $sources
-     * @param array<string, mixed> $options max_context_tokens (0 = unlimited, default 0)
+     * @param array<string, mixed> $options see ContextPacker::pack()
      * @return array{context: string, sources: list<array<string, mixed>>}
      */
     private static function formatContext(array $sources, array $options = []): array
     {
-        $maxTokens = isset($options['max_context_tokens']) ? max(0, (int) $options['max_context_tokens']) : 0;
-        $lines = [];
-        $kept = [];
-        $used = 0;
+        return ContextPacker::pack($sources, $options);
+    }
 
-        foreach ($sources as $source) {
-            $text = '';
-            if (isset($source['text']) && is_string($source['text'])) {
-                $text = $source['text'];
-            } elseif (isset($source['content']) && is_string($source['content'])) {
-                $text = $source['content'];
-            }
-            $text = trim($text);
-            if ($text === '') {
-                continue;
-            }
-
-            if ($maxTokens > 0) {
-                $cost = \Relay\Context\MessageWindow::estimateTokens($text);
-                // Always keep at least one row, even if it alone exceeds budget.
-                if ($kept !== [] && $used + $cost > $maxTokens) {
-                    break;
-                }
-                $used += $cost;
-            }
-
-            $number = count($kept) + 1;
-            $lines[] = sprintf('[%d] %s', $number, $text);
-            $kept[] = $source;
+    private static function emptyContextAnswer(string $locale): string
+    {
+        if (strtolower($locale) === 'en' || strpos(strtolower($locale), 'en') === 0) {
+            return 'I could not find relevant information in the knowledge base.';
         }
 
-        return ['context' => implode("\n", $lines), 'sources' => $kept];
+        return '知识库中没有找到相关信息，暂时无法回答。';
     }
 
     /**

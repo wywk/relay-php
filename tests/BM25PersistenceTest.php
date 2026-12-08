@@ -28,7 +28,7 @@ final class BM25PersistenceTest extends TestCase
         $original = new BM25Index($rows);
         $data = $original->toArray();
 
-        self::assertSame(1, $data['version']);
+        self::assertSame(2, $data['version']);
         self::assertCount(3, $data['docs']);
         self::assertSame($original->count(), BM25Index::fromArray($data)->count());
 
@@ -54,6 +54,18 @@ final class BM25PersistenceTest extends TestCase
 
         $index = BM25Index::fromArray($data); // must not throw
         self::assertCount(1, $index->search('alpha', 5));
+    }
+
+    public function testVersionOneIndexWithoutPhraseBoostStillRestores(): void
+    {
+        $data = (new BM25Index([
+            ['id' => 'a', 'text' => '退货流程', 'metadata' => []],
+        ]))->toArray();
+        $data['version'] = 1;
+        unset($data['phrase_boost']);
+
+        $index = BM25Index::fromArray($data);
+        self::assertCount(1, $index->search('退货', 5));
     }
 
     public function testCustomTokenizerHookIsUsedForIndexingAndQuery(): void
