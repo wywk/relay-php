@@ -401,18 +401,24 @@ final class AI
      * Structured output through the default chain.
      *
      * @param array<string, mixed> $schema raw JSON Schema (object form)
+     * @param array<string, mixed> $options per-call options, e.g. ['json_repair' => true]
      * @return array<string, mixed>
      */
     public function askJson(
         string $prompt,
         array $schema,
         ?string $system = null,
-        ?string $model = null
+        ?string $model = null,
+        array $options = []
     ): array {
+        $jsonRepair = array_key_exists('json_repair', $options) ? $options['json_repair'] : null;
+
         return $this->relay->chatJson(
             $this->chain,
             $this->request($prompt, $system, $model),
-            $schema
+            $schema,
+            null,
+            $jsonRepair
         );
     }
 

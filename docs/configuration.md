@@ -57,6 +57,7 @@ $response = $relay->chat($chain, $request);
 | `reset_timeout_ms` | `int` | `30000` | 熔断后的冷却时间（毫秒），到期放一次试探请求 |
 | `circuit_store` | `CacheStore\|string\|array` | `null` | 可选；熔断状态持久化后端（实例 / 类型串 / 配置数组，走 `CacheStoreFactory`）。仅在 `failure_threshold > 0` 时构建，见 [reliability.md](./reliability.md) |
 | `max_retry_after_ms` | `int` | `0`（不限） | 429 服务端 `Retry-After` 提示的毫秒上限，防止异常长等待挂死请求 |
+| `json_repair` | `bool\|array` | `false`（关闭） | `chatJson()` 的 JSON 自动修复：本地清洗 + 可选 repair prompt 回灌，见 [getting-started](./getting-started.md#结构化输出) |
 | `timeout` | `float` | `30.0` | 自动构建 Guzzle client 时的超时秒数 |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |

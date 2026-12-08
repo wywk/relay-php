@@ -18,11 +18,14 @@ use Relay\DTO\BatchResult;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
+use Relay\DTO\Message;
+use Relay\DTO\Usage;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RateLimitException;
 use Relay\Exceptions\RelayException;
 use Relay\Exceptions\SchemaViolationException;
 use Relay\Observability\CallTrace;
+use Relay\Repair\JsonRepairer;
 use Relay\Retry\LinearRetryStrategy;
 use Relay\StructuredOutput;
 
@@ -59,6 +62,9 @@ final class Relay
     /** @var int upper bound on server-supplied Retry-After, in ms; 0 = unlimited */
     private int $maxRetryAfterMs;
 
+    /** @var array<string, mixed>|null normalized JSON repair options; null = disabled */
+    private ?array $jsonRepair;
+
     /** @var list<callable> notified before each retry: fn(string $provider, int $attempt, \Throwable $error, int $delayMs) */
     private array $retryHooks = [];
 
@@ -79,7 +85,8 @@ final class Relay
         int $resetTimeoutMs = 30000,
         ?RetryStrategy $retryStrategy = null,
         ?CacheStore $breakerStore = null,
-        int $maxRetryAfterMs = 0
+        int $maxRetryAfterMs = 0,
+        $jsonRepair = null
     ) {
         $this->maxRetries = $maxRetries;
         $this->logger = $logger ?? new NullLogger();
@@ -87,6 +94,7 @@ final class Relay
         $this->resetTimeoutMs = $resetTimeoutMs;
         $this->breakerStore = $breakerStore;
         $this->maxRetryAfterMs = max(0, $maxRetryAfterMs);
+        $this->jsonRepair = JsonRepairer::normalize($jsonRepair);
         // Default preserves the historical fixed-delay behaviour exactly.
         $this->retryStrategy = $retryStrategy ?? new LinearRetryStrategy($retryDelayMs);
     }
@@ -599,15 +607,18 @@ final class Relay
      * @param  list<string>  $chain  provider names in priority order
      * @param  array<string, mixed>  $schema  raw JSON Schema (object form)
      * @param  CallTrace|null  $trace  optional per-call collector, same as chat()
+     * @param  mixed  $jsonRepair  per-call repair override: true | options array | null (inherit instance setting)
      * @return array<string, mixed> the validated, decoded JSON payload
      */
-    public function chatJson(array $chain, ChatRequest $request, array $schema, ?CallTrace $trace = null): array
+    public function chatJson(array $chain, ChatRequest $request, array $schema, ?CallTrace $trace = null, $jsonRepair = null): array
     {
         $request = $this->applyMiddlewares($request);
 
         if ($request->jsonSchema === null) {
             $request = $this->withJsonSchema($request, $schema);
         }
+
+        $repairOptions = $jsonRepair !== null ? JsonRepairer::normalize($jsonRepair) : $this->jsonRepair;
 
         $lastError = null;
         $attemptedAny = false;
@@ -644,7 +655,9 @@ final class Relay
 
                 try {
                     $response = $provider->chat($request);
-                    $data = StructuredOutput::decode($response, $schema);
+                    $decoded = $this->decodeJsonWithRepair($provider, $request, $response, $schema, $repairOptions, $trace, $name, $attempt + 1);
+                    $data = $decoded['data'];
+                    $response = $decoded['response']; // carries merged usage from any repair calls
 
                     if ($breaker !== null) {
                         $breaker->recordSuccess();
@@ -906,6 +919,177 @@ final class Relay
             $request->maxTokens,
             $request->extra,
             new JsonSchema('response', $schema)
+        );
+    }
+
+    /**
+     * Decode structured output, optionally repairing the model's text first.
+     *
+     * When repair is enabled the order is cheapest-first:
+     *   1. decode the raw content (historical behaviour);
+     *   2. textually clean + decode again (no model call);
+     *   3. if a `repair_prompt` is configured, re-ask the same provider with the
+     *      validation error, up to max_repair_attempts times.
+     *
+     * All of this happens inside a single retry attempt, so the caller's
+     * retry/fallback semantics are unchanged. Usage from repair calls is merged
+     * into the returned response so tokens are still accounted for.
+     *
+     * @param  array<string, mixed>  $schema
+     * @param  array<string, mixed>|null  $options  normalized repair options
+     * @return array{data: array<string, mixed>, response: ChatResponse}
+     *
+     * @throws SchemaViolationException when repair is disabled/exhausted
+     */
+    private function decodeJsonWithRepair(
+        Provider $provider,
+        ChatRequest $request,
+        ChatResponse $response,
+        array $schema,
+        ?array $options,
+        ?CallTrace $trace = null,
+        string $name = '',
+        int $attemptNo = 1
+    ): array {
+        // 1. Strict decode — identical to the old path.
+        try {
+            return ['data' => StructuredOutput::decode($response, $schema), 'response' => $response];
+        } catch (SchemaViolationException $e) {
+            $firstError = $e;
+            if ($options === null) {
+                throw $e;
+            }
+        }
+
+        // 2. Local textual cleanup (fences / prose / trailing commas / comments).
+        $cleaned = JsonRepairer::clean($response->content, $options);
+        if ($cleaned !== $response->content) {
+            $candidate = $this->withContent($response, $cleaned);
+            try {
+                $decoded = StructuredOutput::decode($candidate, $schema);
+                if ($trace !== null) {
+                    $trace->recordRepair($name, $attemptNo, true, 0);
+                }
+
+                return ['data' => $decoded, 'response' => $candidate];
+            } catch (SchemaViolationException $e) {
+                if ($trace !== null) {
+                    $trace->recordRepair($name, $attemptNo, true, 0);
+                }
+                $lastError = $e;
+            }
+        } else {
+            $lastError = $firstError;
+        }
+
+        // 3. Repair prompt: feed the error back and ask again.
+        $maxRepairs = (int) ($options['max_repair_attempts'] ?? 0);
+        if (! ($options['repair_prompt'] ?? true) || $maxRepairs < 1) {
+            throw $lastError;
+        }
+
+        $messages = $request->messages;
+        $mergedUsage = $response->usage;
+
+        for ($i = 0; $i < $maxRepairs; $i++) {
+            $messages[] = Message::assistant($response->content);
+            $messages[] = Message::user(JsonRepairer::repairPrompt(
+                $response->content,
+                $lastError->getMessage(),
+                $schema
+            ));
+
+            $repairRequest = $this->withMessages($request, $messages);
+            $response = $provider->chat($repairRequest);
+            $mergedUsage = self::mergeUsage($mergedUsage, $response->usage);
+            if ($trace !== null) {
+                $trace->recordRepair($name, $attemptNo, false, $i + 1);
+            }
+
+            try {
+                $decoded = StructuredOutput::decode($response, $schema);
+
+                return ['data' => $decoded, 'response' => $this->withUsage($response, $mergedUsage)];
+            } catch (SchemaViolationException $e) {
+                $lastError = $e;
+                // Try a cheap local cleanup of the repair response too.
+                $cleanedRepair = JsonRepairer::clean($response->content, $options);
+                if ($cleanedRepair !== $response->content) {
+                    try {
+                        $decoded = StructuredOutput::decode($this->withContent($response, $cleanedRepair), $schema);
+
+                        return ['data' => $decoded, 'response' => $this->withUsage($response, $mergedUsage)];
+                    } catch (SchemaViolationException $ignored) {
+                        // fall through to the next repair round
+                    }
+                }
+            }
+        }
+
+        throw $lastError;
+    }
+
+    /**
+     * @param  list<Message>  $messages
+     */
+    private function withMessages(ChatRequest $request, array $messages): ChatRequest
+    {
+        return new ChatRequest(
+            $request->model,
+            $messages,
+            $request->temperature,
+            $request->maxTokens,
+            $request->extra,
+            $request->jsonSchema,
+            $request->tools,
+            $request->toolChoice
+        );
+    }
+
+    private function withContent(ChatResponse $response, string $content): ChatResponse
+    {
+        return new ChatResponse(
+            $content,
+            $response->model,
+            $response->provider,
+            $response->usage,
+            $response->requestId,
+            $response->toolCalls,
+            $response->finishReason,
+            $response->reasoning
+        );
+    }
+
+    private function withUsage(ChatResponse $response, ?Usage $usage): ChatResponse
+    {
+        return new ChatResponse(
+            $response->content,
+            $response->model,
+            $response->provider,
+            $usage,
+            $response->requestId,
+            $response->toolCalls,
+            $response->finishReason,
+            $response->reasoning
+        );
+    }
+
+    private static function mergeUsage(?Usage $a, ?Usage $b): ?Usage
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+
+        return new Usage(
+            $a->promptTokens + $b->promptTokens,
+            $a->completionTokens + $b->completionTokens,
+            $a->totalTokens + $b->totalTokens,
+            $a->cachedTokens + $b->cachedTokens,
+            $a->cacheWriteTokens + $b->cacheWriteTokens,
+            $a->reasoningTokens + $b->reasoningTokens
         );
     }
 

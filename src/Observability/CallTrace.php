@@ -159,6 +159,22 @@ final class CallTrace
     }
 
     /**
+     * Record a JSON auto-repair step inside an attempt (local clean or a
+     * repair-prompt round-trip). @internal called by Relay
+     */
+    public function recordRepair(string $provider, int $attempt, bool $localClean, int $repairRound): void
+    {
+        $this->events[] = [
+            'type' => 'repair',
+            'provider' => $provider,
+            'attempt' => $attempt,
+            'local_clean' => $localClean,
+            'repair_round' => $repairRound,
+            'ts' => microtime(true),
+        ];
+    }
+
+    /**
      * @internal called by Relay
      */
     public function recordFallback(string $from, ?string $to, ?\Throwable $error): void

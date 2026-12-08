@@ -202,7 +202,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
-- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。
+- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。可选 `json_repair` 先本地清洗（剥代码块 / 去尾随逗号 / 去寒暄，不额外调模型），仍不合法再把校验错误回灌重问，全程计入同一个 attempt。
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持。
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
@@ -300,6 +300,7 @@ composer test
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |
 | `structured-output.php` | `chatJson()` 的 JSON Schema 约束输出 |
+| `json-repair.php` | 离线：JSON 自动修复——本地清洗 / repair prompt / 去寒暄 |
 | `context-trimming.php` | 离线：按条数 / 字符 / token 裁剪历史 |
 | `middleware.php` | 脱敏 + 闭包中间件 |
 | `batch.php` | 并发请求与单路错误隔离 |

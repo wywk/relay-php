@@ -69,6 +69,7 @@ use Relay\Retry\LinearRetryStrategy;
  *     'reset_timeout_ms' => 30000,
  *     'circuit_store' => null,                 // optional CacheStore (instance|type|array): persists breaker state across requests
  *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
+ *     'json_repair' => false,                  // true | ['repair_prompt'=>true,'max_repair_attempts'=>1,'trailing_commas'=>true,...]
  *     'timeout' => 30,                        // Guzzle timeout seconds
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
@@ -124,7 +125,8 @@ final class RelayFactory
             isset($config['reset_timeout_ms']) ? (int) $config['reset_timeout_ms'] : 30000,
             $retryStrategy,
             $breakerStore,
-            isset($config['max_retry_after_ms']) ? (int) $config['max_retry_after_ms'] : 0
+            isset($config['max_retry_after_ms']) ? (int) $config['max_retry_after_ms'] : 0,
+            $config['json_repair'] ?? null
         );
 
         foreach (array_values($providers) as $index => $item) {

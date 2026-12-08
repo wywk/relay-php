@@ -208,7 +208,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream. Optionally persist its state to any `CacheStore` (Redis / Laravel / …) so the circuit survives PHP-FPM's per-request rebuild; `max_retry_after_ms` clamps absurd 429 hints. See [reliability](./docs/reliability.md).
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started.
-- **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover.
+- **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover. Optional `json_repair` first cleans markdown fences / trailing commas / prose locally (no extra model call) and can re-ask with the validation error, all within one attempt.
 - **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported.
 - **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay.
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
@@ -306,6 +306,7 @@ the environment; `context-trimming.php` is fully offline:
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `circuit-persistence.php` | Offline: breaker state survives a Relay rebuild via a shared store; Retry-After clamp |
 | `structured-output.php` | JSON Schema constrained output via `chatJson()` |
+| `json-repair.php` | Offline: JSON auto-repair — local clean / repair prompt / prose-trimming |
 | `context-trimming.php` | Offline: trimming history by count / chars / tokens |
 | `middleware.php` | Redaction + closure middlewares |
 | `batch.php` | Concurrent requests with per-item error isolation |

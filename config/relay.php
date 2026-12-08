@@ -71,6 +71,18 @@ return [
     // an absurd value. 0 = unlimited (server hint always wins, historical behaviour).
     // 'max_retry_after_ms' => 60000,
 
+    // Optional: JSON auto-repair for chatJson(). Locally cleans markdown fences,
+    // trailing commas and surrounding prose (no extra model call); when still
+    // invalid, optionally re-asks the model with the validation error.
+    // false (default) = off. See docs/getting-started.md "结构化输出".
+    // 'json_repair' => [
+    //     'repair_prompt' => true,
+    //     'max_repair_attempts' => 1,
+    //     'trailing_commas' => true,
+    //     'strip_markdown' => true,
+    //     'strip_comments' => false,
+    // ],
+
     // Guzzle request timeout in seconds.
     'timeout' => 30,
 

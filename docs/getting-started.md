@@ -154,6 +154,21 @@ $data = $relay->chatJson(['deepseek'], $request, [
 echo $data['name']; // 校验通过的数组，直接用
 ```
 
+模型常把 JSON 包进 markdown 代码块、加个尾随逗号、或前后带寒暄。开启 `json_repair` 后，`chatJson()` 会**先本地清洗**（不额外调模型）、仍不合法时再把校验错误回灌给模型重问一次，全程计入同一个重试 attempt：
+
+```php
+$data = $relay->chatJson(['deepseek'], $request, $schema, null, true); // 单次开启
+
+// 或全局开启（构造函数第 9 参 / 工厂配置 'json_repair' => true）
+$relay = new Relay(2, 300, null, 0, 30000, null, null, 0, [
+    'repair_prompt' => true,        // 回灌错误重问（默认 true）
+    'max_repair_attempts' => 1,     // 最多重问几次
+    'trailing_commas' => true,      // 去尾随逗号（默认 true）
+    'strip_markdown' => true,       // 剥代码块（默认 true）
+    'strip_comments' => false,      // 去 // 和 /* */ 注释（默认 false）
+]);
+```
+
 ## 工具调用（Function calling）
 
 Relay 只传输调用意图，**执行工具永远是你的代码**。完整两轮闭环、流式拼装、多轮循环见 [docs/function-calling.md](./function-calling.md)。最小骨架：

@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.28.0] - 2026-12-08
+
+### Added — JSON 输出修复循环
+
+- 新增 `Relay\Repair\JsonRepairer`：纯文本清洗 —— 剥离 markdown 代码块、提取最外层 `{...}`/`[...]` 去掉前后寒暄、去尾随逗号（扫描时跳过字符串字面量，字符串内逗号不误删）、可选去 `//` 与 `/* */` 注释；另提供 `normalize()` 规格归一与 `repairPrompt()` 错误回灌提示构造。零依赖。
+- `chatJson()` 接入修复链路（按成本从低到高）：原始解码 → 本地清洗再解码（不调用模型）→ 配置了 `repair_prompt` 时把校验错误回灌给同一 provider 重问，最多 `max_repair_attempts` 次。全部发生在单个重试 attempt 内，**不改变重试/降级语义**；repair 调用的 usage 会合并进返回的 response。
+- `Relay` 构造函数追加第 9 个可选参数 `$jsonRepair`（`true` / 配置数组 / `null`），`chatJson()` 追加第 5 个可选参数做单次覆盖；`AI::askJson()` 追加可选 `array $options`（如 `['json_repair' => true]`）。
+- `RelayFactory` 新增 `json_repair` 配置键；`CallTrace` 新增 `recordRepair()` 事件（`local_clean` / `repair_round`），修复过程可在 Trace 中观察。
+- 默认关闭，现有行为完全不变。新增 `tests/JsonRepairTest.php` 14 个用例（清洗各分支、字符串内逗号保留、本地清洗免模型调用、repair 回灌含错误与 schema、耗尽降级、单次覆盖、Trace 记录、工厂接线）；离线示例 `examples/json-repair.php`。全量 439 tests / 1298 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.27.0] - 2026-12-08
 
 ### Added — 重试熔断升级（熔断状态跨请求持久化 / Retry-After 上限）
