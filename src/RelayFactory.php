@@ -40,6 +40,9 @@ use Relay\Retrieval\BM25Index;
 use Relay\Retrieval\CohereReranker;
 use Relay\Retrieval\HybridRetriever;
 use Relay\Retrieval\KeywordReranker;
+use Relay\Retrieval\MetadataFilterRetriever;
+use Relay\Retrieval\QueryRewriter;
+use Relay\Retrieval\RewritingRetriever;
 use Relay\Retrieval\QueryNormalizer;
 use Relay\Retrieval\RerankingRetriever;
 use Relay\Retrieval\SemanticCachedRetriever;
@@ -636,6 +639,92 @@ final class RelayFactory
         }
 
         return $retriever;
+    }
+
+    /**
+     * Build a QueryRewriter. Config shape:
+     * [
+     *     'ai'          => AI instance,             // uses AI::ask() as generator
+     *     'generator'   => callable(query, history): string,  // or a custom callable
+     *     'locale'      => 'zh' | 'en',
+     *     'system'      => ?string,                  // overrides the default rewrite prompt
+     *     'model'       => ?string,
+     *     'max_history' => 6,
+     * ]
+     * Exactly one of 'ai' or 'generator' is required.
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function queryRewriter(array $config): QueryRewriter
+    {
+        $ai = $config['ai'] ?? null;
+        $generator = $config['generator'] ?? null;
+        if ($ai instanceof AI) {
+            return QueryRewriter::fromAI($ai, $config);
+        }
+        if (is_callable($generator)) {
+            return new QueryRewriter($generator, isset($config['system']) ? (string) $config['system'] : null);
+        }
+
+        throw new RelayException('Relay config error: query_rewriter requires "ai" (an AI) or "generator" (a callable).');
+    }
+
+    /**
+     * Wrap any Retriever with multi-turn query rewriting. Config shape:
+     * [
+     *     'inner'   => Retriever | callable(query, options): array,  (required)
+     *     'ai'      => AI, 'generator' => callable, ...  // queryRewriter() options
+     *     'rewriter'=> QueryRewriter,                     // or a prebuilt one
+     *     'on_rewrite_error' => ?callable(\Throwable $e),
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function rewritingRetriever(array $config): RewritingRetriever
+    {
+        $inner = self::innerRetriever($config, 'rewriting_retriever');
+        if (isset($config['rewriter']) && $config['rewriter'] instanceof QueryRewriter) {
+            $rewriter = $config['rewriter'];
+        } else {
+            $rewriter = self::queryRewriter($config);
+        }
+
+        return new RewritingRetriever($inner, $rewriter, $config);
+    }
+
+    /**
+     * Wrap any Retriever with metadata filtering. Config shape:
+     * [
+     *     'inner'      => Retriever | callable,  (required)
+     *     'where'      => assoc | callable,      // default filter
+     *     'top_k'      => 5,
+     *     'over_fetch' => 4,
+     * ]
+     *
+     * @param array<string, mixed> $config
+     */
+    public static function metadataFilterRetriever(array $config): MetadataFilterRetriever
+    {
+        $inner = self::innerRetriever($config, 'metadata_filter_retriever');
+
+        return new MetadataFilterRetriever($inner, $config);
+    }
+
+    /**
+     * Resolve the "inner" retriever shared by the decorator factories.
+     *
+     * @param array<string, mixed> $config
+     */
+    private static function innerRetriever(array $config, string $factory): RetrieverContract
+    {
+        if (isset($config['inner']) && $config['inner'] instanceof RetrieverContract) {
+            return $config['inner'];
+        }
+        if (isset($config['inner']) && is_callable($config['inner'])) {
+            return new ClosureRetriever($config['inner']);
+        }
+
+        throw new RelayException(sprintf('Relay config error: %s requires "inner" (a Retriever or a callable).', $factory));
     }
 
     /**

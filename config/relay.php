@@ -223,4 +223,20 @@ return [
     //     // 'bm25_store' => 'redis',
     //     // 'bm25_options' => ['k1' => 1.5, 'b' => 0.75, 'phrase_boost' => 0.15],
     // ],
+
+    // RAG advanced decorators — wrap any Retriever; see docs/rag/advanced.md.
+    // Multi-turn query rewriting (needs an AI or a generator callable):
+    // 'rewriting_retriever' => [
+    //     'inner' => $retriever,
+    //     'ai' => $ai,                       // or 'generator' => fn($q, $history) => $q
+    //     'locale' => 'zh', 'max_history' => 6,
+    // ],
+    // Metadata filtering (over-fetch -> filter -> top_k):
+    // 'metadata_filter_retriever' => [
+    //     'inner' => $retriever,
+    //     'where' => ['category' => 'faq'],  // or a callable predicate
+    //     'top_k' => 5, 'over_fetch' => 4,
+    // ],
+    // Context options on AI::answerWithContext($q, ..., [], $contextOptions):
+    //   ['show_source' => true, 'source_format' => '[{title}]', 'wrap_sources' => true]
 ];

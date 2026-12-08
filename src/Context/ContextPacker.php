@@ -22,6 +22,13 @@ final class ContextPacker
      *        max_source_chars (0 = unlimited, Unicode-safe)
      *        dedupe_threshold (0..1; 0 = exact duplicates only)
      *        diversity (0..1; MMR redundancy penalty)
+     *        show_source (bool; prepend a metadata breadcrumb to each row)
+     *        source_format (string; template with {title}/{section}/{path}/{id},
+     *                       default "{title} > {section} > {path}")
+     *        source_fields (list<string>; extra metadata keys to expose, used by
+     *                       a callable source_format)
+     *        wrap_sources (bool; wrap the context in <sources>...</sources> to
+     *                      isolate untrusted text from the question)
      * @return array{context: string, sources: list<array<string, mixed>>}
      */
     public static function pack(array $sources, array $options = []): array
@@ -114,15 +121,72 @@ final class ContextPacker
             return $a['index'] <=> $b['index'];
         });
 
+        $showSource = isset($options['show_source']) && (bool) $options['show_source'];
+        $sourceFormat = isset($options['source_format']) && is_string($options['source_format'])
+            ? $options['source_format']
+            : '{title} > {section} > {path}';
+        $wrapSources = isset($options['wrap_sources']) && (bool) $options['wrap_sources'];
+
         $lines = [];
         $rows = [];
         foreach ($selected as $candidate) {
             $number = count($rows) + 1;
-            $lines[] = sprintf('[%d] %s', $number, $candidate['text']);
+            $prefix = $showSource ? self::breadcrumb($candidate['row'], $sourceFormat) : '';
+            $lines[] = sprintf('[%d] %s%s', $number, $prefix, $candidate['text']);
             $rows[] = $candidate['row'];
         }
 
-        return ['context' => implode("\n", $lines), 'sources' => $rows];
+        $context = implode("\n", $lines);
+        if ($wrapSources && $context !== '') {
+            $context = "<sources>\n{$context}\n</sources>";
+        }
+
+        return ['context' => $context, 'sources' => $rows];
+    }
+
+    /**
+     * Render a metadata breadcrumb prefix. Fills {title}/{section}/{path}/{id}
+     * placeholders from the row's metadata, then collapses empty segments and
+     * the "> " separators so a row with only a title yields "标题 > " etc.
+     * Returns '' when no breadcrumb field is present.
+     *
+     * @param array<string, mixed> $source
+     */
+    private static function breadcrumb(array $source, string $format): string
+    {
+        $metadata = isset($source['metadata']) && is_array($source['metadata']) ? $source['metadata'] : [];
+        $values = [
+            'title' => self::metaString($metadata, 'title'),
+            'section' => self::metaString($metadata, 'section'),
+            'path' => self::metaString($metadata, 'path'),
+            'id' => isset($source['id']) && is_string($source['id']) ? $source['id'] : self::metaString($metadata, 'id'),
+        ];
+
+        $label = $format;
+        foreach ($values as $key => $value) {
+            $label = str_replace('{'.$key.'}', $value, $label);
+        }
+        // Drop empty " > " segments and trim leftover separators/whitespace.
+        $parts = array_values(array_filter(array_map('trim', explode('>', $label)), static function (string $p): bool {
+            return $p !== '';
+        }));
+        if ($parts === []) {
+            return '';
+        }
+
+        return implode(' > ', $parts).' — ';
+    }
+
+    /**
+     * @param array<string, mixed> $metadata
+     */
+    private static function metaString(array $metadata, string $key): string
+    {
+        if (isset($metadata[$key]) && is_string($metadata[$key])) {
+            return trim($metadata[$key]);
+        }
+
+        return '';
     }
 
     private static function text(array $source): string

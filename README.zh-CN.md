@@ -219,6 +219,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
 - **Rerank 重排序** — 向量召回后二次精排：over-fetch 候选 → 逐条重打分 → 取最相关的 top_k；Cohere 兼容 `/rerank` 端点（硅基流动/百度/自托管）或零依赖关键词兜底；字段原样透传、精排失败自动降级为向量排序，缓存包外层可省掉按次计费。
 - **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；默认分词联合汉字单字/二元词、ASCII 词、完整标识符及分段，并加入精确短语加分，补订单号/型号/数字/专有名词命中；权重与 top_k 可配，单路故障自动降级，零依赖、不依赖 mbstring。
+- **RAG 进阶** — 多轮查询改写（LLM 或自定义 callable，失败自动降级原问题）、元数据 `where` 过滤（over-fetch → 过滤 → 截断）、引用面包屑、Prompt Injection 隔离（`<sources>` 包裹 + 强化 system 指令）；均为可组合的 Retriever 装饰器 / context 选项。见[进阶 RAG 文档](./docs/rag/advanced.md)。
 - **结构化日志** — 每次调用输出 `relay.chat.ok` / `relay.chat.retry`，含耗时、attempt、token 用量，直接对接你的日志系统。
 - **Token 统计** — 响应里带 `usage`，方便做成本控制。
 
@@ -257,6 +258,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [语义相似缓存](./docs/rag/semantic-cache.md) — 基于相似度阈值的检索缓存（Milvus / 内存实现）
 - [Rerank 重排序](./docs/rag/rerank.md) — 召回后二次精排（Cohere 兼容端点 / 零依赖关键词兜底）
 - [混合检索](./docs/rag/hybrid-search.md) — BM25 关键词 + 向量语义经 RRF 融合，补订单号/型号/专有名词命中
+- [进阶 RAG](./docs/rag/advanced.md) — 查询改写、元数据过滤、引用面包屑、Prompt Injection 隔离
 - [Milvus 部署指南](./docs/rag/milvus-deployment.md) — Docker Compose / Helm / Zilliz Cloud、REST v2、鉴权、维度
 
 **其他**
@@ -279,6 +281,7 @@ composer test
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
 | `rerank.php` | 离线：关键词兜底 + Cohere 兼容端点（Mock）两路精排对比 |
 | `hybrid-search.php` | 离线：纯向量 vs 纯 BM25 vs RRF 融合对比（订单号命中） |
+| `rag-advanced.php` | 离线：查询改写 + 元数据过滤 + 引用面包屑 + 注入隔离 |
 | `document-loaders.php` | 离线：Markdown/HTML/TXT/目录加载，front matter 与祖先链元数据 |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |

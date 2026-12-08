@@ -225,6 +225,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Semantic cache** — embed the query, reuse near-duplicate retrieval results from a vector store above a similarity threshold; Milvus REST v2 backend (auto-create collection) or zero-dependency in-memory store; options-isolated, TTL, stats, graceful degradation.
 - **Rerank** — second-stage re-scoring after vector recall: over-fetch candidates → re-score each → keep the most relevant top_k; Cohere-compatible `/rerank` endpoint (SiliconFlow / Baidu / self-hosted) or a zero-dependency keyword fallback; fields pass through unchanged, failures degrade to the original vector ranking, and wrapping it in the cache skips metered rerank calls.
 - **Hybrid search** — pure-PHP BM25 keyword index fused with vector semantics via RRF (rank-based, deduped by id); default tokenization combines Han unigrams/bigrams, ASCII terms, whole identifiers and identifier components, plus an exact-phrase boost; configurable weights/top_k, graceful per-stage degradation, zero dependencies, no mbstring.
+- **RAG advanced** — multi-turn query rewriting (LLM or custom callable, degrades on failure), metadata `where` filtering (over-fetch → filter → top_k), source breadcrumbs in context, and prompt-injection isolation (`<sources>` envelope + hardened system prompt); all composable Retriever decorators / context options. See [advanced RAG](./docs/rag/advanced.md).
 - **Structured logging** — `relay.chat.ok` / `relay.chat.retry` events with duration, attempt and token usage, ready for your log pipeline.
 - **Token usage** — every response carries `usage`.
 
@@ -265,6 +266,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Semantic cache](./docs/rag/semantic-cache.md) — similarity-based caching with Milvus / in-memory stores
 - [Rerank](./docs/rag/rerank.md) — second-stage re-scoring after recall (Cohere-compatible endpoint / zero-dependency keyword fallback)
 - [Hybrid search](./docs/rag/hybrid-search.md) — BM25 keywords + vector semantics fused by RRF, for order numbers / model IDs / proper nouns
+- [Advanced RAG](./docs/rag/advanced.md) — query rewriting, metadata filtering, source breadcrumbs, prompt-injection isolation
 - [Milvus deployment](./docs/rag/milvus-deployment.md) — Docker Compose / Helm / Zilliz Cloud, REST v2, auth, dimensions
 
 **Other**
@@ -313,6 +315,7 @@ the environment; `context-trimming.php` is fully offline:
 | `semantic-cache.php` | semantic cache with in-memory vector store (fully offline) |
 | `rerank.php` | two-stage re-scoring: keyword fallback + Cohere-compatible endpoint (mocked, fully offline) |
 | `hybrid-search.php` | vector vs BM25 vs RRF fusion side-by-side (order-number recall, fully offline) |
+| `rag-advanced.php` | offline: query rewriting + metadata filter + source breadcrumbs + injection isolation |
 | `milvus-config.php` | complete Milvus config: all keys, knowledge base, semantic cache, framework shapes (preview only, no network) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
 
