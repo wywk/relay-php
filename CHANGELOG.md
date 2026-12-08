@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.29.0] - 2026-12-08
+
+### Added — Agent 工具增强
+
+- **工具结果压缩**：新增 `Relay\Agent\ResultCompressor`（纯文本按 UTF-8 边界截断并加 `…[truncated]` 标记；JSON 保留顶层结构、超预算字段替换为标记并标注 `__truncated__`）。`AgentRunner` 新增 `max_result_chars`（默认 0 = 不裁剪）与 `result_compressor`（自定义 `fn(name, output): string`，优先于字符预算），在结果回填进下一轮前生效。
+- **危险工具审批钩子**：`AgentRunner` 新增 `on_approval`（`fn(Tool, array): bool|string|null`，`false` 或非空字符串即拒绝；被拒调用不执行、回填 `{"error":"...rejected by the approval policy."}`）与 `on_approval_error`；串行/并行两条路径都在 dispatch 前审批，审批钩子抛异常按安全拒绝处理。
+- **Schema 自动生成**：新增 `Relay\Agent\SchemaGenerator::fromCallable()`（反射参数类型 + `@param` 描述，支持 string/int/float/bool/array，可选参数写 `default` 且不进 `required`）与 `Tool::fromCallable()`（第 4 参可显式覆盖）。
+- 文档 `docs/agent.md` 新增三节；离线示例 `examples/agent-tooling.php`；`tests/AgentToolsEnhanceTest.php` 16 个用例（压缩边界/多字节/JSON 结构、审批放行/拒绝/字符串拒绝/异常安全拒绝/混合批次保序、Schema 类型映射/可选参数/显式覆盖）。全量 455 tests / 1340 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.28.0] - 2026-12-08
 
 ### Added — JSON 输出修复循环

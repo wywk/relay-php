@@ -118,6 +118,10 @@ $agent->register($weather, static function (array $args): PromiseInterface {
 | `on_turn` | — | `fn(int $turn, ChatResponse $response)`，每轮回调，适合打日志/统计 token |
 | `parallel_tools` | `true` | 同一轮多个工具调用是否并发执行（需 executor 支持，见下） |
 | `max_tool_concurrency` | `0` | 同时发起的工具数上限；`0` 表示不限制 |
+| `max_result_chars` | `0` | 工具结果回填前的字符预算；`0` 不裁剪。超出时结构化结果按字段截断并标记 |
+| `result_compressor` | — | `fn(string $toolName, string $output): string`，自定义压缩，优先于 `max_result_chars` |
+| `on_approval` | — | `fn(Tool $tool, array $args): bool\|string\|null`，执行前审批；返回 `false` 或非空字符串则拒绝（见下节） |
+| `on_approval_error` | — | `fn(string $toolName, \Throwable $e)`，审批钩子抛异常时回调（默认安全拒绝） |
 
 `AgentResult` 字段：
 
@@ -148,6 +152,75 @@ try {
     echo count($partial->toolCalls);
 }
 ```
+
+## 工具结果压缩
+
+工具可能返回一个巨大的 JSON / HTML / 日志。原样塞回下一轮会撑爆上下文、并在后续每一轮重复计费。`max_result_chars` 会在**结果回填前**裁剪：
+
+```php
+$agent = $ai->agent(['max_result_chars' => 2000]);
+```
+
+- 纯文本按 UTF-8 字符边界截断并追加 `…[truncated]` 标记，不会截断半个汉字。
+- JSON 结果尽量保留顶层结构：超预算的字段值被替换为标记，并追加 `"__truncated__": true`。
+- 想完全自定义，传 `result_compressor`（优先于 `max_result_chars`）：
+
+```php
+use Relay\Agent\ResultCompressor;
+
+$agent = $ai->agent([
+    'result_compressor' => static function (string $tool, string $output): string {
+        return $tool === 'search' ? ResultCompressor::compress($output, 800) : $output;
+    },
+]);
+```
+
+## 危险工具审批钩子
+
+对删除文件、发邮件、调支付这类有副作用的工具，可在执行前拦截。`on_approval` 收到 `Tool` 定义和已解码参数，返回值语义：
+
+| 返回 | 含义 |
+| --- | --- |
+| `true` / `null` / 其它 | 允许执行 |
+| `false` | 拒绝，回填 `{"error":"...was rejected by the approval policy."}` |
+| 非空字符串 | 拒绝，语义同上（字符串仅用于你的日志） |
+
+被拒绝的调用**不会执行**，模型会收到拒绝结果并据此继续（询问用户、换工具或直接解释）。串行与并行模式都会先过审批。
+
+```php
+$agent = $ai->agent([
+    'on_approval' => static function (Tool $tool, array $args): bool {
+        // 只放行只读工具；写操作需人工确认（这里默认拒绝）
+        return strpos($tool->name, 'get_') === 0;
+    },
+    'on_approval_error' => static function (string $name, \Throwable $e): void {
+        error_log("approval hook failed for {$name}: ".$e->getMessage());
+    },
+]);
+```
+
+审批钩子抛异常时按**安全拒绝**处理（不会静默放行），并通过 `on_approval_error` 回调上报。
+
+## 从 callable 自动生成工具 Schema
+
+手写参数的 JSON Schema 很啰嗦。`Tool::fromCallable()` 用反射 + `@param` 注释从类型签名自动生成：
+
+```php
+use Relay\DTO\Tool;
+
+$weather = Tool::fromCallable(
+    'get_weather',
+    'Get the weather for a city',
+    function (string $city, int $days = 1): string { /* ... */ }
+);
+// -> properties: city:string(required), days:integer(default 1)
+
+$agent->register($weather, $handler);
+```
+
+- 支持 `string` / `int`(integer) / `float`(number) / `bool` / `array`；可选参数（有默认值）不进 `required`，默认值写入 `default`。
+- 复杂结构或需要精确控制时，传第 4 个参数显式覆盖自动生成的 `parameters`。
+- `SchemaGenerator::fromCallable($handler)` 可单独取 schema（例如先检查再注册）。
 
 ## 续接历史 / 多轮对话
 

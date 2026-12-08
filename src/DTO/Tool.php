@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
+use Relay\Agent\SchemaGenerator;
+
 /**
  * A function definition exposed to the model (OpenAI "tools" / Anthropic "tools").
  *
@@ -29,6 +31,26 @@ final class Tool
         $this->name = $name;
         $this->description = $description;
         $this->parameters = $parameters;
+    }
+
+    /**
+     * Build a Tool whose parameters schema is derived from a callable's
+     * signature (PHP types + `@param` descriptions). An explicit `$parameters`
+     * array, when given, overrides the generated schema entirely.
+     *
+     * @param array<string, mixed>|null $parameters
+     */
+    public static function fromCallable(
+        string $name,
+        string $description,
+        callable $handler,
+        ?array $parameters = null
+    ): self {
+        return new self(
+            $name,
+            $description,
+            $parameters ?? SchemaGenerator::fromCallable($handler)
+        );
     }
 
     /**

@@ -210,7 +210,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
-- **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。
+- **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。工具结果可按字符/token 预算裁剪（`max_result_chars` / `result_compressor`），危险工具经 `on_approval` 钩子审批（串行/并行均生效），工具 Schema 可用 `Tool::fromCallable()` 从函数签名自动生成。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
@@ -239,7 +239,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
-- [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测
+- [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测 + 结果裁剪 + 审批钩子 + 自动 Schema
 - [Prompt Caching](./docs/prompt-caching.md) — 提示词缓存：断点标记、统一缓存指标、折扣计费口径
 - [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
@@ -296,6 +296,7 @@ composer test
 | `rag-pipeline.php` | 离线：RAG 全链路 — 混合检索 → 精排 → 缓存 → 预算/引用 |
 | `tools.php` | Function calling 完整闭环 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
+| `agent-tooling.php` | 离线：自动生成工具 Schema、结果压缩、审批钩子 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |

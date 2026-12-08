@@ -216,7 +216,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
 - **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
-- **Agent tool loop** — `AgentRunner` executes the tools the model asks for and feeds results back until a final answer; guarded by `max_turns` + canonical-signature loop detection, tool exceptions are fed back instead of aborting, and every turn reuses retry/fallback/circuit-breaking. Multiple tools in one turn run concurrently by default (`parallel_tools` / `max_tool_concurrency`; real concurrency requires Promise-returning handlers).
+- **Agent tool loop** — `AgentRunner` executes the tools the model asks for and feeds results back until a final answer; guarded by `max_turns` + canonical-signature loop detection, tool exceptions are fed back instead of aborting, and every turn reuses retry/fallback/circuit-breaking. Multiple tools in one turn run concurrently by default (`parallel_tools` / `max_tool_concurrency`; real concurrency requires Promise-returning handlers). Tool results can be trimmed to a char/token budget (`max_result_chars` / `result_compressor`), dangerous tools gated by an `on_approval` hook (serial + parallel), and tool schemas auto-generated from a callable's signature via `Tool::fromCallable()`.
 - **Prompt caching** — unified across three protocols: OpenAI/DeepSeek auto-caching needs zero config, Anthropic gets a `cache_control` breakpoint via `Message::cachedSystem()` (JSON-schema instructions are appended outside the breakpoint); `Usage::cachedTokens` / `cacheWriteTokens` normalize cache-hit and cache-write metrics, billed at roughly 1/10 the input price for long system prompts + RAG context.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Context packing adds exact deduplication, optional near-duplicate/diversity control, Unicode-safe source truncation, token budgeting and empty-evidence refusal; re-ingesting shorter documents removes stale chunks. Zero new dependencies; the existing caches stack on top.
 - **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency.
@@ -247,7 +247,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
 - [Middleware pipeline & batch](./docs/middleware-and-batch.md) — redaction, injection, concurrent `batch()`
 - [Prompt helpers](./docs/prompt-helpers.md) — `Prompt` statics and the `Conversation` builder
-- [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection
+- [Agent tool loop](./docs/agent.md) — auto-execute tools + max turns + loop detection + result trimming + approval hook + auto schemas
 - [Prompt caching](./docs/prompt-caching.md) — prompt caching: breakpoints, unified cache metrics, discounted billing formulas
 - [Vision](./docs/vision.md) — multimodal image input: `ImagePart` (path/base64/url/data URI), `Message::withImages()`, `AI::askVision()`
 - [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
@@ -302,6 +302,7 @@ the environment; `context-trimming.php` is fully offline:
 | `rag-pipeline.php` | offline: full RAG chain — hybrid → rerank → cache → budget/citations |
 | `tools.php` | Function calling loop |
 | `agent.php` | Offline agent loop: multi-tool calls + result feedback + loop detection |
+| `agent-tooling.php` | Offline: auto-generated tool schema, result compression, approval hook |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `circuit-persistence.php` | Offline: breaker state survives a Relay rebuild via a shared store; Retry-After clamp |

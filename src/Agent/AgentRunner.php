@@ -62,7 +62,11 @@ final class AgentRunner
      * @param array<string, mixed>  $options  max_turns, max_repeats, throw_on_stop,
      *                                        system, temperature, on_turn,
      *                                        parallel_tools (default true),
-     *                                        max_tool_concurrency (default 0 = unlimited)
+     *                                        max_tool_concurrency (default 0 = unlimited),
+     *                                        max_result_chars (default 0 = no trimming),
+     *                                        result_compressor (fn(string $name, string $output): string),
+     *                                        on_approval (fn(Tool $tool, array $args): bool|string|null),
+     *                                        on_approval_error (fn(string $name, \Throwable $e): void)
      */
     public function __construct(
         Relay $relay,
@@ -187,18 +191,14 @@ final class AgentRunner
                 }
             }
 
-            $parallel = $this->executor instanceof AsyncToolExecutor
-                && ($this->options['parallel_tools'] ?? true);
-            $outputs = $parallel
-                ? $this->executeParallel($response->toolCalls)
-                : $this->executeSerial($response->toolCalls);
+            $outputs = $this->dispatchToolCalls($response->toolCalls);
 
             // Feed results back in the ORIGINAL call order, regardless of the
             // order in which parallel handlers completed, so tool_result ids
             // and the AgentResult trace stay aligned.
             foreach ($response->toolCalls as $i => $call) {
                 $calls[] = $call;
-                $output = $outputs[$i];
+                $output = $this->compress($call->name, $outputs[$i]);
                 $results[] = $output;
                 $messages[] = Message::toolResult($call->id, $output);
             }
@@ -220,6 +220,132 @@ final class AgentRunner
         }
 
         return $result;
+    }
+
+    /**
+     * Execute a turn's tool calls, honouring the optional approval hook.
+     *
+     * Calls rejected by `on_approval` are never dispatched; their output is a
+     * JSON rejection payload so the model can react (ask the user, pick another
+     * tool, or explain). Approved calls run serial or parallel exactly as
+     * before. Outputs stay aligned with the input order either way.
+     *
+     * @param  list<ToolCall>  $toolCalls
+     * @return list<string> outputs aligned with the input calls
+     */
+    private function dispatchToolCalls(array $toolCalls): array
+    {
+        $approval = $this->options['on_approval'] ?? null;
+        $hasApproval = is_callable($approval);
+
+        /** @var array<int, string> $outputs */
+        $outputs = [];
+        /** @var array<int, ToolCall> $approved index => call */
+        $approved = [];
+
+        foreach ($toolCalls as $i => $call) {
+            if ($hasApproval && ! $this->isApproved($approval, $call)) {
+                $outputs[$i] = ToolRegistry::error(sprintf(
+                    'Tool "%s" was rejected by the approval policy.',
+                    $call->name
+                ));
+                continue;
+            }
+            $approved[$i] = $call;
+        }
+
+        if ($approved !== []) {
+            $calls = array_values($approved);
+            $parallel = $this->executor instanceof AsyncToolExecutor
+                && ($this->options['parallel_tools'] ?? true);
+            $results = $parallel
+                ? $this->executeParallel($calls)
+                : $this->executeSerial($calls);
+
+            $index = 0;
+            foreach (array_keys($approved) as $originalIndex) {
+                $outputs[$originalIndex] = $results[$index++];
+            }
+        }
+
+        ksort($outputs);
+
+        return array_values($outputs);
+    }
+
+    /**
+     * Ask the approval hook whether a call may run. A hook may return:
+     *  - bool (true = allow, false = reject);
+     *  - a non-empty string = reject with that reason;
+     *  - null/anything else = allow (no opinion).
+     *
+     * @param  callable  $approval  fn(Tool, array $arguments): bool|string|null
+     */
+    private function isApproved(callable $approval, ToolCall $call): bool
+    {
+        $arguments = $call->argumentsArray();
+        $tool = $this->toolDefinition($call->name);
+
+        try {
+            $decision = $approval($tool, $arguments);
+        } catch (\Throwable $e) {
+            // A broken approval hook must not silently approve; reject safely.
+            $this->logApprovalError($call->name, $e);
+
+            return false;
+        }
+
+        if (is_string($decision)) {
+            return $decision === '';
+        }
+
+        return $decision !== false;
+    }
+
+    private function toolDefinition(string $name): Tool
+    {
+        if ($this->executor instanceof ToolRegistry) {
+            foreach ($this->executor->definitions() as $tool) {
+                if ($tool->name === $name) {
+                    return $tool;
+                }
+            }
+        }
+
+        // Unknown tool: give the hook a minimal definition so it can still decide.
+        return new Tool($name, '', ['type' => 'object']);
+    }
+
+    private function logApprovalError(string $toolName, \Throwable $e): void
+    {
+        // No logger is injected into AgentRunner; errors surface via the tool
+        // output the caller can inspect. Keep this hook to a no-op by default.
+        if (isset($this->options['on_approval_error']) && is_callable($this->options['on_approval_error'])) {
+            ($this->options['on_approval_error'])($toolName, $e);
+        }
+    }
+
+    /**
+     * Trim a tool result to the configured budget before it enters the context.
+     * Applies a user-supplied compressor when given, else the char budget.
+     */
+    private function compress(string $toolName, string $output): string
+    {
+        $compressor = $this->options['result_compressor'] ?? null;
+        if (is_callable($compressor)) {
+            try {
+                return (string) $compressor($toolName, $output);
+            } catch (\Throwable $e) {
+                return $output;
+            }
+        }
+
+        $maxChars = $this->optionInt('max_result_chars', 0, 0);
+        if ($maxChars > 0) {
+            return ResultCompressor::compress($output, $maxChars);
+        }
+
+        return $output;
     }
 
     /**
