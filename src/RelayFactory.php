@@ -16,10 +16,13 @@ use Relay\Contracts\Reranker as RerankerContract;
 use Relay\Contracts\Retriever as RetrieverContract;
 use Relay\Contracts\RetryStrategy;
 use Relay\Contracts\TextSplitter;
+use Relay\Contracts\TraceSink;
 use Relay\DTO\Message;
 use Relay\Exceptions\RelayException;
 use Relay\Middleware\CallbackMiddleware;
 use Relay\Middleware\RedactionMiddleware;
+use Relay\Observability\JsonlTraceSink;
+use Relay\Observability\PsrLoggerTraceSink;
 use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
@@ -65,6 +68,12 @@ use Relay\Retry\LinearRetryStrategy;
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
  *     'on_fallback' => ?callable(string $from, ?string $to, ?Throwable $e),
+ *     'trace_sinks' => [                       // opt-in observability, fired on each finished CallTrace
+ *         ['type' => 'jsonl', 'directory' => '/var/log/relay', 'prefix' => 'relay'],
+ *         ['type' => 'logger', 'level' => 'info'],  // uses the logger above
+ *         $traceSinkInstance,                    // any TraceSink
+ *         fn($trace) => ...,                     // any callable(CallTrace)
+ *     ],
  *     'middleware' => [                        // optional request pipeline, applied in order
  *         ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
  *         ['type' => 'redaction', 'rules' => ['/\d{4}-\d{4}/' => '[MASKED]']],
@@ -121,7 +130,68 @@ final class RelayFactory
             $relay->onFallback($config['on_fallback']);
         }
 
+        if (isset($config['trace_sinks']) && is_array($config['trace_sinks'])) {
+            foreach ($config['trace_sinks'] as $spec) {
+                $relay->onTrace(self::buildTraceSink($spec, $logger));
+            }
+        }
+
         return $relay;
+    }
+
+    /**
+     * Build a trace sink from a TraceSink instance, a callable, or a config
+     * array. Config types: 'jsonl' (file), 'logger' (PSR-3).
+     *
+     * @param mixed $spec
+     */
+    private static function buildTraceSink($spec, ?LoggerInterface $logger): callable
+    {
+        if ($spec instanceof TraceSink) {
+            return self::sinkToCallable($spec);
+        }
+        if (is_callable($spec)) {
+            return $spec;
+        }
+        if (is_array($spec)) {
+            $type = isset($spec['type']) ? strtolower((string) $spec['type']) : 'jsonl';
+            if ($type === 'jsonl') {
+                if (! isset($spec['directory']) || ! is_string($spec['directory']) || trim($spec['directory']) === '') {
+                    throw new RelayException('Relay config error: jsonl trace sink requires a non-empty "directory".');
+                }
+
+                return self::sinkToCallable(new JsonlTraceSink(
+                    $spec['directory'],
+                    isset($spec['prefix']) ? (string) $spec['prefix'] : 'relay',
+                    $logger
+                ));
+            }
+            if ($type === 'logger') {
+                if ($logger === null) {
+                    throw new RelayException('Relay config error: logger trace sink requires a "logger" to be configured.');
+                }
+
+                return self::sinkToCallable(new PsrLoggerTraceSink(
+                    $logger,
+                    isset($spec['level']) ? (string) $spec['level'] : 'info',
+                    isset($spec['message']) ? (string) $spec['message'] : 'relay.trace'
+                ));
+            }
+
+            throw new RelayException(sprintf(
+                'Relay config error: unknown trace sink type "%s" (expected "jsonl" or "logger").',
+                $type
+            ));
+        }
+
+        throw new RelayException('Relay config error: trace sink must be a TraceSink, a callable or a config array.');
+    }
+
+    private static function sinkToCallable(TraceSink $sink): callable
+    {
+        return static function (\Relay\Observability\CallTrace $trace) use ($sink): void {
+            $sink->write($trace);
+        };
     }
 
     /**

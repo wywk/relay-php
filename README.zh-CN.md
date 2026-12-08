@@ -198,6 +198,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
+- **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。见[可观测性文档](./docs/observability.md)。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
@@ -242,6 +243,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
 - [请求级追踪](./docs/trace.md) — `CallTrace` 调用画像：重试、降级、熔断跳过、耗时、token 用量，可 JSON 序列化
+- [可观测性](./docs/observability.md) — Trace 落盘（JSONL / PSR-3）、成本估算、按 provider 聚合指标
 - [Ollama 本地模型](./docs/ollama.md) — 零 key 本地闭环：`AI::ollama()`、bge-m3 向量化、全离线 RAG
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
@@ -287,6 +289,7 @@ composer test
 | `vision.php` | 离线：图片三种来源 + OpenAI/Anthropic 多模态映射 + `AI::askVision()` |
 | `reasoning.php` | 离线：DeepSeek/Claude 推理文本与 token，同步+流式+无推理场景 |
 | `trace.php` | 离线：`CallTrace` 调用画像——干净/重试/降级/熔断跳过/流式 TTFB/全失败 |
+| `observability.php` | 离线：Trace 落盘 + 成本估算 + 按 provider 聚合指标 |
 | `rag-pipeline.php` | 离线：RAG 全链路 — 混合检索 → 精排 → 缓存 → 预算/引用 |
 | `tools.php` | Function calling 完整闭环 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |

@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.25.0] - 2026-12-08
+
+### Added — 运维三件套（Trace 落盘 / 成本估算 / 指标聚合）
+
+- 新增 `Relay::onTrace()` 终端钩子：`chat` / `stream` / `chatJson` 到达终态（成功或全失败）后触发一次，可传 callable 或 `TraceSink` 实例；注册了 sink 而调用方未传 trace 时自动创建，实现"一行配置"采集。监听器异常被吞掉并记日志，不影响请求；batch / 异步仍不覆盖（与 v1.22 一致）。
+- 新增 `Contracts\TraceSink` 契约与两个实现：`Observability\JsonlTraceSink`（按天分文件的 JSONL，最佳努力落盘）、`Observability\PsrLoggerTraceSink`（PSR-3 结构化 `relay.trace` 记录）。
+- 新增 `Observability\CostEstimator`：价格表可注入、内置示例表（USD/1M token，明确标注仅供演示）；按模型精确→最长前缀→provider 名匹配；正确处理 OpenAI（prompt 含 cached，先扣除）与 Anthropic（prompt 不含 cache，读写分别计）两种口径，上报 reasoning token 但不重复计费。
+- 新增 `Observability\UsageMeter`（本身是 TraceSink）：按 `provider|model` 聚合调用/失败/降级/重试/熔断、token 与缓存命中、p50/p95 延迟；默认进程内 `ArrayCache`，可换任意 `CacheStore` 跨进程共享。
+- `RelayFactory::fromArray()` 新增 `trace_sinks` 配置（jsonl / logger / 实例 / callable）；更新配置模板与中英 README；新增 `docs/observability.md` 与离线示例 `examples/observability.php`。
+- 新增 `tests/ObservabilityTest.php` 16 个用例（钩子触发/自动建 trace/异常吞掉/两种 sink/配置接线/两种计费口径/自定义价格表/指标聚合与 reset）；原有 `RelayTraceTest` 全绿。全量与双版本验证通过后发布。
+
 ## [1.24.0] - 2026-12-08
 
 ### Added — 本地模型闭环（Ollama，零 key）

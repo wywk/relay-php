@@ -71,6 +71,15 @@ return [
     // 'on_retry' => null,
     // 'on_fallback' => null,
 
+    // Trace sinks (opt-in observability): fired once per finished CallTrace
+    // on chat / stream / chatJson. When set, a trace is auto-created per call
+    // even if you never pass one. See docs/observability.md.
+    // 'trace_sinks' => [
+    //     ['type' => 'jsonl', 'directory' => storage_path('logs/relay'), 'prefix' => 'relay'],
+    //     ['type' => 'logger', 'level' => 'info'],   // uses the 'logger' above
+    //     // or any Relay\Contracts\TraceSink instance / callable(CallTrace)
+    // ],
+
     // Request-level middleware pipeline, applied in order on every call.
     // Each item may be a Middleware instance, a callable, or a config array:
     // 'middleware' => [

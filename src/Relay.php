@@ -58,6 +58,9 @@ final class Relay
     /** @var list<callable> notified when falling through: fn(string $from, ?string $to, \Throwable $error) */
     private array $fallbackHooks = [];
 
+    /** @var list<callable> notified when a CallTrace reaches a terminal state: fn(CallTrace $trace) */
+    private array $traceHooks = [];
+
     /** @var Pipeline|null lazily built request middleware pipeline */
     private ?Pipeline $pipeline = null;
 
@@ -109,6 +112,36 @@ final class Relay
     public function onFallback(callable $hook): self
     {
         $this->fallbackHooks[] = $hook;
+
+        return $this;
+    }
+
+    /**
+     * Register a listener invoked once a per-call CallTrace reaches a terminal
+     * state (ok or failed), for chat / stream / chatJson calls that were given
+     * a trace. Signature: fn(CallTrace $trace): void
+     *
+     * Sinks (TraceSink instances, e.g. JsonlTraceSink / UsageMeter) can be
+     * passed directly — they are callables via their write() method when
+     * wrapped, or you can pass fn($t) => $sink->write($t). Listener exceptions
+     * are swallowed and logged, so observability never breaks a request.
+     * batch() / async paths are intentionally not covered.
+     */
+    public function onTrace($hook): self
+    {
+        // Accept a plain callable or a TraceSink (write() method). Normalize
+        // sinks to a closure here so the rest of the class deals only in
+        // callables (PHP 7.4 has no union types).
+        if ($hook instanceof \Relay\Contracts\TraceSink) {
+            $sink = $hook;
+            $hook = static function (CallTrace $trace) use ($sink): void {
+                $sink->write($trace);
+            };
+        }
+        if (! is_callable($hook)) {
+            throw new RelayException('onTrace() expects a callable or a Relay\\Contracts\\TraceSink.');
+        }
+        $this->traceHooks[] = $hook;
 
         return $this;
     }
@@ -172,6 +205,41 @@ final class Relay
     }
 
     /**
+     * When sinks are registered but the caller passed no trace, provision one
+     * automatically so "one-line" trace_sinks config actually captures calls.
+     * An explicitly passed trace is always left untouched.
+     */
+    private function provisionTrace(?CallTrace $trace): ?CallTrace
+    {
+        if ($trace === null && $this->traceHooks !== []) {
+            return new CallTrace();
+        }
+
+        return $trace;
+    }
+
+    /**
+     * Notify trace sinks once a trace is terminal. Called after finishOk /
+     * finishError in chat / stream / chatJson. Never throws into the request.
+     */
+    private function fireTraceHooks(?CallTrace $trace): void
+    {
+        if ($trace === null || $this->traceHooks === []) {
+            return;
+        }
+        foreach ($this->traceHooks as $hook) {
+            try {
+                $hook($trace);
+            } catch (\Throwable $e) {
+                $this->logger->warning('relay.hook.error', [
+                    'hook' => 'onTrace',
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
      * Compute the delay before the next attempt.
      *
      * A 429 response with a Retry-After hint always wins — the server knows
@@ -214,6 +282,7 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        $trace = $this->provisionTrace($trace);
         if ($trace !== null) {
             $trace->start('chat', $chainNames);
         }
@@ -251,6 +320,7 @@ final class Relay
                         $trace->recordAttemptOk($name, $attempt + 1, $durationMs, $response->usage, $response->model);
                         $trace->finishOk($name, $response->finishReason, $response->usage, $response->model);
                     }
+                    $this->fireTraceHooks($trace);
                     $this->logger->info('relay.chat.ok', [
                         'provider' => $name,
                         'model' => $request->model,
@@ -313,6 +383,7 @@ final class Relay
             if ($trace !== null) {
                 $trace->finishError($ex);
             }
+            $this->fireTraceHooks($trace);
             throw $ex;
         }
 
@@ -320,6 +391,7 @@ final class Relay
         if ($trace !== null) {
             $trace->finishError($ex);
         }
+        $this->fireTraceHooks($trace);
         throw $ex;
     }
 
@@ -350,6 +422,7 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        $trace = $this->provisionTrace($trace);
         if ($trace !== null) {
             $trace->start('stream', $chainNames);
         }
@@ -459,12 +532,14 @@ final class Relay
                     if ($trace !== null) {
                         $trace->finishError($e);
                     }
+                    $this->fireTraceHooks($trace);
                     throw $e;
                 }
 
                 if ($trace !== null) {
                     $trace->finishOk($name, $trace->finishReason, $trace->usage, $request->model);
                 }
+                $this->fireTraceHooks($trace);
 
                 return;
             }
@@ -488,6 +563,7 @@ final class Relay
             if ($trace !== null) {
                 $trace->finishError($ex);
             }
+            $this->fireTraceHooks($trace);
             throw $ex;
         }
 
@@ -495,6 +571,7 @@ final class Relay
         if ($trace !== null) {
             $trace->finishError($ex);
         }
+        $this->fireTraceHooks($trace);
         throw $ex;
     }
 
@@ -524,6 +601,7 @@ final class Relay
         $chainNames = array_values($chain);
         $chainCount = count($chainNames);
 
+        $trace = $this->provisionTrace($trace);
         if ($trace !== null) {
             $trace->start('chat_json', $chainNames);
         }
@@ -563,6 +641,7 @@ final class Relay
                         $trace->recordAttemptOk($name, $attempt + 1, $durationMs, $response->usage, $response->model);
                         $trace->finishOk($name, $response->finishReason, $response->usage, $response->model);
                     }
+                    $this->fireTraceHooks($trace);
                     $this->logger->info('relay.chat_json.ok', [
                         'provider' => $name,
                         'model' => $request->model,
@@ -626,6 +705,7 @@ final class Relay
             if ($trace !== null) {
                 $trace->finishError($ex);
             }
+            $this->fireTraceHooks($trace);
             throw $ex;
         }
 
@@ -637,6 +717,7 @@ final class Relay
         if ($trace !== null) {
             $trace->finishError($ex);
         }
+        $this->fireTraceHooks($trace);
         throw $ex;
     }
 
