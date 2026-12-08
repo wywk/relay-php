@@ -27,6 +27,7 @@ use Relay\Exceptions\SchemaViolationException;
 use Relay\Observability\CallTrace;
 use Relay\Repair\JsonRepairer;
 use Relay\Retry\LinearRetryStrategy;
+use Relay\Streaming\ToolCallAssembler;
 use Relay\StructuredOutput;
 
 /**
@@ -594,6 +595,70 @@ final class Relay
         }
         $this->fireTraceHooks($trace);
         throw $ex;
+    }
+
+    /**
+     * Stream and keep the terminal response.
+     *
+     * Wraps {@see stream()} — retries, fallback, circuit breaking and trace
+     * behave exactly the same — while folding the chunks into a single
+     * {@see ChatResponse}. When iteration ends, tool calls (assembled across
+     * chunks), the full text, reasoning, usage and finish reason are all
+     * available from the generator's return value:
+     *
+     *     $gen = $relay->streamResponse(['deepseek'], $request);
+     *     foreach ($gen as $delta) {
+     *         echo $delta->content;
+     *     }
+     *     $response = $gen->getReturn();   // ChatResponse
+     *
+     * Iterate to completion before calling getReturn(): a generator that is
+     * abandoned early (break) never produces a return value.
+     *
+     * @param  list<string>  $chain  provider names in priority order
+     * @param  CallTrace|null  $trace  optional per-call collector, same as stream()
+     * @return \Generator<int, DTO\StreamDelta, mixed, ChatResponse>
+     */
+    public function streamResponse(array $chain, ChatRequest $request, ?CallTrace $trace = null): \Generator
+    {
+        $content = '';
+        $reasoning = '';
+        $usage = null;
+        $finishReason = null;
+        $provider = null;
+        $assembler = new ToolCallAssembler();
+
+        foreach ($this->stream($chain, $request, $trace) as $delta) {
+            if ($delta->content !== null && $delta->content !== '') {
+                $content .= $delta->content;
+            }
+            if ($delta->reasoning !== null && $delta->reasoning !== '') {
+                $reasoning .= $delta->reasoning;
+            }
+            $assembler->push($delta->toolCallDeltas);
+            if ($delta->usage !== null) {
+                $usage = $delta->usage;
+            }
+            if ($delta->finishReason !== null) {
+                $finishReason = $delta->finishReason;
+            }
+            if ($delta->provider !== null) {
+                $provider = $delta->provider;
+            }
+
+            yield $delta;
+        }
+
+        return new ChatResponse(
+            $content,
+            $request->model,
+            $provider,
+            $usage,
+            null,
+            $assembler->calls(),
+            $finishReason,
+            $reasoning === '' ? null : $reasoning
+        );
     }
 
     /**

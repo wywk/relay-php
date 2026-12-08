@@ -106,6 +106,30 @@ $agent->register($weather, static function (array $args): PromiseInterface {
 - `parallel_tools => false` 可强制串行（排查问题或工具间有依赖时）。
 - 自定义 executor 实现 `AsyncToolExecutor` 时，`executeAsync()` 抛出的同步异常同样被转成错误结果，不会中断批次。
 
+## 流式输出
+
+`run()` 要等整轮循环跑完才返回，工具轮次一多，用户就只能盯着空白。`runStreamed()` 把每轮的文本增量实时推出来，返回的 `AgentResult` 与 `run()` 完全一致：
+
+```php
+use Relay\DTO\StreamDelta;
+
+$result = $runner->runStreamed('帮我查北京天气', [], function (StreamDelta $delta, int $turn): void {
+    if ($delta->content !== null) {
+        echo $delta->content;      // 第 $turn 轮的实时文本
+    }
+});
+
+echo $result->answer;              // 与非流式完全相同
+```
+
+要点：
+
+- **工具不会边流边执行**：参数 JSON 到齐才能调用，所以工具执行仍发生在轮次之间。这是协议限制，不是实现取舍。
+- 审批钩子、结果压缩、并行执行、loop 检测、`max_turns` 全部照旧生效——两条入口共用同一个内部循环，只是取响应那一步不同。
+- 不需要观察增量就传 `null`。
+- 每轮都走 `Relay::streamResponse()`，重试、降级、熔断语义与非流式一致。
+- 回调里抛异常会中断本次运行并向上传播，与 `on_turn` 一致。
+
 ## 护栏与停止原因
 
 | 配置键 | 默认值 | 作用 |

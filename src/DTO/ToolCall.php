@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
+use Relay\Streaming\ToolCallAssembler;
+
 /**
  * A tool invocation intent returned by the model.
  *
@@ -83,50 +85,18 @@ final class ToolCall
      * an "index" plus optional "id" / function "name" / "arguments" fragment.
      * Fragments sharing an index are merged in order.
      *
+     * One-shot convenience for callers that already buffered the fragments;
+     * for a live stream prefer {@see ToolCallAssembler}, which merges as
+     * chunks arrive and holds O(number of calls) instead of O(chunks).
+     *
      * @param list<array<string, mixed>> $deltas
      * @return list<ToolCall>
      */
     public static function accumulate(array $deltas): array
     {
-        $byIndex = [];
+        $assembler = new ToolCallAssembler();
+        $assembler->push($deltas);
 
-        foreach ($deltas as $delta) {
-            if (! is_array($delta)) {
-                continue;
-            }
-
-            $index = isset($delta['index']) ? (int) $delta['index'] : 0;
-            if (! isset($byIndex[$index])) {
-                $byIndex[$index] = ['id' => '', 'name' => '', 'arguments' => ''];
-            }
-
-            if (isset($delta['id'])) {
-                $byIndex[$index]['id'] .= (string) $delta['id'];
-            }
-
-            $fn = isset($delta['function']) && is_array($delta['function']) ? $delta['function'] : [];
-            if (isset($fn['name'])) {
-                $byIndex[$index]['name'] .= (string) $fn['name'];
-            }
-            if (isset($fn['arguments'])) {
-                $byIndex[$index]['arguments'] .= (string) $fn['arguments'];
-            }
-            // Anthropic-style flat fragment (no nested "function" object).
-            if (isset($delta['arguments']) && is_string($delta['arguments'])) {
-                $byIndex[$index]['arguments'] .= $delta['arguments'];
-            }
-            if (isset($delta['name']) && is_string($delta['name'])) {
-                $byIndex[$index]['name'] .= $delta['name'];
-            }
-        }
-
-        ksort($byIndex);
-
-        $calls = [];
-        foreach ($byIndex as $entry) {
-            $calls[] = new self($entry['id'], $entry['name'], $entry['arguments']);
-        }
-
-        return $calls;
+        return $assembler->calls();
     }
 }

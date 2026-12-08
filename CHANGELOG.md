@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.31.0] - 2026-12-08
+
+### Added — 流式工具调用（装配器 / streamResponse / Agent 流式）
+
+- 新增 `Relay\Streaming\ToolCallAssembler`：把散落在 chunk 里的工具调用碎片按 `index` 归并成完整 `ToolCall`。`push(?array $deltas)` 可直接接 `StreamDelta::$toolCallDeltas`（传 `null` 安全），`calls()` 返回按 index 排序的快照（可中途调用做进度展示），另有 `hasCalls()` / `count()` / `reset()`。状态只按调用数保存，内存 O(工具数) 而非 O(chunk 数)。
+- 装配器顺带修掉一个真实缺陷：旧 `accumulate()` 对 `id` / `name` 一律追加，遇到每个 chunk 都重发完整 `id` 的网关（部分代理如此）会拼成 `call_abccall_abc`。现在完全重复的值被跳过，而真正的碎片（`"get_" + "weather"`）仍正常拼接；参数碎片从不去重（重复的 JSON 标点合法）。
+- `ToolCall::accumulate()` 保留原签名，内部委托装配器，合并规则单一来源；既有 `Tests\ToolsTest` 三个用例原样通过。
+- `Relay` 新增 `streamResponse()`：包装 `stream()`（重试 / 降级 / 熔断 / trace 语义完全不变），边 yield `StreamDelta` 边累积 content、reasoning、usage、finishReason 与工具调用，迭代结束时 `return` 一个 `ChatResponse`。`stream()` 一行未改。
+- `AgentRunner` 新增 `runStreamed(string $prompt, array $history = [], ?callable $onDelta = null)`：每轮走 `streamResponse()`，把文本增量按 `fn(StreamDelta $delta, int $turn)` 实时推给调用方，**返回的 `AgentResult` 与 `run()` 完全一致**。内部循环抽为私有 `runLoop(bool $stream, ?callable $onDelta)`，`run()` 委托之，公共签名不变；审批钩子、结果压缩、并行执行、loop 检测、`max_turns` 全部复用。
+- `AI::askStreamWithTools()`：yield 文本增量（同 `askStream()`），返回 `ChatResponse`，一行拿到流式工具调用。
+- 明确不做「边流边执行工具」：参数 JSON 到齐才能调用，这是协议限制。
+- 更新 `docs/function-calling.md`（流式章节改为推荐 `streamResponse()` / 装配器，保留 `accumulate()` 作为等价路径）、`docs/agent.md`（新增「流式输出」）；离线示例 `examples/stream-tool-calls.php`（装配器 → streamResponse 终态 → Agent 打字机输出）；新增 `tests/StreamToolCallsTest.php` 15 个用例（交错 index、重复 id 与真碎片、Anthropic 平坦碎片、半截 JSON、空 push、streamResponse 终态与降级、Anthropic tool_use、Agent 流式转发/无回调/审批拒绝/loop/max_turns、AI 门面）。全量 479 tests / 1429 assertions，PHP 7.4 + 8.2 通过（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [1.30.0] - 2026-12-08
 
 ### Added — PII 脱敏联动（出站与落盘共用一套规则）

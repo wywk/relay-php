@@ -10,7 +10,9 @@ use Relay\Contracts\AsyncToolExecutor;
 use Relay\Contracts\ToolExecutor;
 use Relay\DTO\AgentResult;
 use Relay\DTO\ChatRequest;
+use Relay\DTO\ChatResponse;
 use Relay\DTO\Message;
+use Relay\DTO\StreamDelta;
 use Relay\DTO\Tool;
 use Relay\DTO\ToolCall;
 use Relay\Exceptions\AgentLoopException;
@@ -115,6 +117,37 @@ final class AgentRunner
      */
     public function run(string $prompt, array $history = []): AgentResult
     {
+        return $this->runLoop($prompt, $history, false, null);
+    }
+
+    /**
+     * Streaming variant of {@see run()}.
+     *
+     * Each turn goes through {@see Relay::streamResponse()}, so the model's
+     * text reaches $onDelta while it is being generated instead of only after
+     * the whole loop finishes. Tool execution still happens between turns —
+     * arguments must be complete before a tool can run — and the returned
+     * AgentResult is the same one run() would produce.
+     *
+     * $onDelta is called as `fn(StreamDelta $delta, int $turn): void`; pass
+     * null to stream without observing the chunks.
+     *
+     * @param list<Message>  $history  optional prior messages, as in run()
+     * @param callable|null  $onDelta  fn(StreamDelta $delta, int $turn): void
+     */
+    public function runStreamed(string $prompt, array $history = [], ?callable $onDelta = null): AgentResult
+    {
+        return $this->runLoop($prompt, $history, true, $onDelta);
+    }
+
+    /**
+     * Shared loop behind run() and runStreamed().
+     *
+     * @param list<Message>  $history
+     * @param callable|null  $onDelta  fn(StreamDelta $delta, int $turn): void
+     */
+    private function runLoop(string $prompt, array $history, bool $stream, ?callable $onDelta): AgentResult
+    {
         $messages = array_values($history);
         if (isset($this->options['system']) && is_string($this->options['system']) && $this->options['system'] !== '') {
             array_unshift($messages, Message::system($this->options['system']));
@@ -148,7 +181,9 @@ final class AgentRunner
                 $tools,
                 $tools !== null && $tools !== [] ? 'auto' : null
             );
-            $response = $this->relay->chat($this->chain, $request);
+            $response = $stream
+                ? $this->streamTurn($request, $turn, $onDelta)
+                : $this->relay->chat($this->chain, $request);
 
             if ($response->usage !== null) {
                 $usage['prompt_tokens'] += $response->usage->promptTokens;
@@ -220,6 +255,25 @@ final class AgentRunner
         }
 
         return $result;
+    }
+
+    /**
+     * One streamed turn: forward chunks to the observer, return the folded
+     * ChatResponse (content + assembled tool calls + usage).
+     *
+     * @param callable|null $onDelta fn(StreamDelta $delta, int $turn): void
+     */
+    private function streamTurn(ChatRequest $request, int $turn, ?callable $onDelta): ChatResponse
+    {
+        $generator = $this->relay->streamResponse($this->chain, $request);
+
+        foreach ($generator as $delta) {
+            if ($onDelta !== null) {
+                $onDelta($delta, $turn);
+            }
+        }
+
+        return $generator->getReturn();
     }
 
     /**

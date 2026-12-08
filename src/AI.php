@@ -442,6 +442,39 @@ final class AI
     }
 
     /**
+     * Streaming text with the terminal response kept.
+     *
+     * Yields content chunks exactly like {@see askStream()} — so an SSE
+     * endpoint can push tokens straight through — and returns a ChatResponse
+     * from the generator when iteration ends. That return value is what makes
+     * this usable with tools: `$response->toolCalls` holds the calls assembled
+     * from the streamed fragments.
+     *
+     *     $gen = $ai->askStreamWithTools('What is the weather in Beijing?');
+     *     foreach ($gen as $token) { echo $token; }
+     *     $calls = $gen->getReturn()->toolCalls;
+     *
+     * Iterate to completion: an abandoned generator has no return value.
+     *
+     * @return \Generator<int, string, mixed, \Relay\DTO\ChatResponse>
+     */
+    public function askStreamWithTools(
+        string $prompt,
+        ?string $system = null,
+        ?string $model = null
+    ): \Generator {
+        $generator = $this->relay->streamResponse($this->chain, $this->request($prompt, $system, $model));
+
+        foreach ($generator as $delta) {
+            if ($delta->content !== null && $delta->content !== '') {
+                yield $delta->content;
+            }
+        }
+
+        return $generator->getReturn();
+    }
+
+    /**
      * Fan out many prompts concurrently through the default chain.
      * Result keys match the input keys; each item resolves to a BatchResult.
      *

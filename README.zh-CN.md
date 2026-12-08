@@ -201,16 +201,16 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。sink 可套 `RedactingTraceSink`（或配置 `'redact' => true`），与出站中间件共用 `PiiRules` 一套规则做 PII 掩码。见[可观测性文档](./docs/observability.md)。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
-- **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。
+- **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。`streamResponse()` 在照常 yield 每个增量的同时，把整条流折成终态 `ChatResponse`（全量文本、usage、装配好的工具调用）。
 - **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。可选 `json_repair` 先本地清洗（剥代码块 / 去尾随逗号 / 去寒暄，不额外调模型），仍不合法再把校验错误回灌重问，全程计入同一个 attempt。
-- **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持。
+- **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持，含流式：`ToolCallAssembler` 把分块到达的参数碎片拼成完整调用。
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
 - **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
-- **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。工具结果可按字符/token 预算裁剪（`max_result_chars` / `result_compressor`），危险工具经 `on_approval` 钩子审批（串行/并行均生效），工具 Schema 可用 `Tool::fromCallable()` 从函数签名自动生成。
+- **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。工具结果可按字符/token 预算裁剪（`max_result_chars` / `result_compressor`），危险工具经 `on_approval` 钩子审批（串行/并行均生效），工具 Schema 可用 `Tool::fromCallable()` 从函数签名自动生成。`runStreamed()` 把每轮文本实时推出，返回的 `AgentResult` 与 `run()` 一致。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
@@ -235,11 +235,11 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化
-- [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环
+- [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环（含流式工具调用）
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
 - [中间件管道与批量并发](./docs/middleware-and-batch.md) — 脱敏、注入、`batch()` 并发
 - [Prompt 构造助手](./docs/prompt-helpers.md) — `Prompt` 静态助手与 `Conversation` builder
-- [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测 + 结果裁剪 + 审批钩子 + 自动 Schema
+- [Agent 工具循环](./docs/agent.md) — 自动执行工具 + 最大轮数 + 循环检测 + 结果裁剪 + 审批钩子 + 自动 Schema + 流式输出
 - [Prompt Caching](./docs/prompt-caching.md) — 提示词缓存：断点标记、统一缓存指标、折扣计费口径
 - [Vision 多模态](./docs/vision.md) — 图片输入：`ImagePart`（路径/base64/URL/data URI）、`Message::withImages()`、`AI::askVision()`
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
@@ -295,6 +295,7 @@ composer test
 | `observability.php` | 离线：Trace 落盘 + 成本估算 + 按 provider 聚合指标 |
 | `rag-pipeline.php` | 离线：RAG 全链路 — 混合检索 → 精排 → 缓存 → 预算/引用 |
 | `tools.php` | Function calling 完整闭环 |
+| `stream-tool-calls.php` | 离线：碎片装配成工具调用、`streamResponse()` 终态、Agent 打字机输出 |
 | `agent.php` | 离线 Agent 循环：多工具调用 + 结果回填 + 循环检测 |
 | `agent-tooling.php` | 离线：自动生成工具 Schema、结果压缩、审批钩子 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |

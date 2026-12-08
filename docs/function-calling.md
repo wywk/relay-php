@@ -183,28 +183,57 @@ echo $response->content;
 
 ## 流式工具调用
 
-`stream()` 下，工具调用的参数是分多个 chunk 到达的（比如 `{"city":` 和 `"北京"}` 分两次）。Relay 把原始片段放在 `StreamDelta::$toolCallDeltas`，流结束后用 `ToolCall::accumulate()` 拼装：
+工具参数是分多个 chunk 到达的（比如 `{"city":` 和 `"北京"}` 分两次）。Relay 把原始片段放在 `StreamDelta::$toolCallDeltas`，拼装交给 `ToolCallAssembler`。
+
+推荐用 `streamResponse()`：一边 yield 增量，一边在流结束时把整条流折成一个 `ChatResponse`。
 
 ```php
-$deltas = iterator_to_array($relay->stream(
+$generator = $relay->streamResponse(
     ['deepseek'],
     new ChatRequest('deepseek-chat', $messages, null, null, null, null, [$getWeather], 'auto')
-), false);
+);
 
-$fragments = [];
-foreach ($deltas as $delta) {
-    if ($delta->toolCallDeltas !== null) {
-        $fragments = array_merge($fragments, $delta->toolCallDeltas);
-    }
+foreach ($generator as $delta) {
+    echo $delta->content;                // 文本增量照常输出
 }
 
-$calls = ToolCall::accumulate($fragments);  // 拼装成完整的 ToolCall 列表
-foreach ($calls as $call) {
-    // 同样的执行 + 回传逻辑
+$response = $generator->getReturn();     // ChatResponse
+foreach ($response->toolCalls as $call) {
+    // 同样的执行 + 回传逻辑，与非流式完全一致
 }
 ```
 
-文本增量照常从 `$delta->content` 取，两者互不干扰。Anthropic 的 `input_json_delta` 事件已映射为同样的片段格式。
+必须迭代完再取 `getReturn()`——中途 `break` 的生成器没有返回值。
+
+只想自己管增量时，直接用装配器（内存 O(工具数)，不必缓存所有碎片）：
+
+```php
+use Relay\Streaming\ToolCallAssembler;
+
+$assembler = new ToolCallAssembler();
+foreach ($relay->stream(['deepseek'], $request) as $delta) {
+    if ($delta->content !== null) {
+        echo $delta->content;
+    }
+    $assembler->push($delta->toolCallDeltas);   // 传 null 也安全
+}
+$calls = $assembler->calls();
+```
+
+- `calls()` 中途调用返回快照（可用于进度展示），`hasCalls()` / `count()` 便于判断，`reset()` 清空。
+- 碎片已经缓存成全量列表时，`ToolCall::accumulate($fragments)` 等价——内部走同一套合并规则。
+- 同一响应里的多个调用靠 `index` 区分、可交错到达；`calls()` 按 index 排序，与模型给出的顺序一致。
+- 有些网关每个 chunk 都重发完整 `id` / `name`，装配器会跳过完全重复的值（否则会拼成 `get_weatherget_weather`）；真正的分片 `"get_" + "weather"` 仍正常拼接。参数碎片从不去重，重复的 JSON 标点是合法的。
+
+Anthropic 的 `content_block_start` / `input_json_delta` 已映射为同样的片段格式，上面代码跨协议通用。
+
+`AI` 门面还有一行版：`askStreamWithTools()` yield 文本增量、返回 `ChatResponse`：
+
+```php
+$gen = $ai->askStreamWithTools('北京天气怎么样');
+foreach ($gen as $token) { echo $token; }
+$calls = $gen->getReturn()->toolCalls;
+```
 
 ## 切换 provider 与跨协议降级
 
