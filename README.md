@@ -25,6 +25,24 @@ Existing PHP AI libraries leave two gaps:
 
 If you write plain PHP / Symfony / Slim backend APIs and want DeepSeek, Qwen or Kimi with automatic failover — there was no good option. Relay fills that gap.
 
+## How it compares
+
+| | **Relay** | openai-php/client | Prism |
+| --- | --- | --- | --- |
+| **What it is** | Production gateway client: failover, guards, RAG, observability | Thin client for the OpenAI API | LLM toolkit for Laravel |
+| **PHP** | 7.4 – 8.x | 8.2+ | 8.2+ |
+| **Framework lock-in** | None — Laravel / Symfony / Hyperf / ThinkPHP bridges are optional | None | Laravel 11+ |
+| **Runtime dependencies** | `psr/log` only — HTTP is built-in cURL; Guzzle/PSR-18 optional | PSR-18 + `php-http/discovery` | Laravel / `illuminate/*` |
+| **Providers** | Presets for DeepSeek, Qwen, Kimi, Zhipu, SiliconFlow, OpenAI, Claude, Ollama | OpenAI protocol; any compatible `base_uri` | Multi-driver (OpenAI, Anthropic, Gemini, Ollama, …) |
+| **Automatic failover chain** | Built in: retry → fallback → circuit breaker | — | — |
+| **Client-side rate limit / USD budget** | `RateLimitGuard` + `BudgetGuard` | — | — |
+| **Structured output** | JSON Schema + local repair + re-ask | — | JSON Schema |
+| **Agent tool loop** | `AgentRunner`: parallel tools, approval hook, streaming | — | Tools; the loop is yours |
+| **RAG / hybrid retrieval / rerank** | BM25 + vector + RRF + rerank + semantic cache | — | — |
+| **Trace / cost / usage metrics** | `CallTrace` + `CostEstimator` + `UsageMeter` | — | — |
+
+`—` means the capability is outside that package's documented scope, not that it is impossible. openai-php and Prism are deliberately thin, and for many projects that is the right call. Choose Relay when one client has to span vendors with failover and production guards in plain PHP; choose openai-php for a minimal OpenAI client; choose Prism on Laravel 11+ if you want a fluent, framework-native API. Based on public documentation as of December 2026 — check the current docs before deciding.
+
 ## Installation
 
 ```bash
@@ -198,7 +216,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 ## Features
 
 - **One-line setup with `AI`** — presets for DeepSeek / Qwen / Kimi / Zhipu / SiliconFlow / OpenAI / Claude / Ollama; `ask()` / `askStream()` / `askJson()` / `askBatch()` remember the default chain and model, and drop down to the low-level `Relay` at any time.
-- **Framework-agnostic** — HTTP via Guzzle, logging via PSR-3, never touches any framework's service container.
+- **Framework-agnostic** — HTTP through Relay's own transport layer (cURL, streaming and real concurrency included) with Guzzle / PSR-18 as optional drop-ins, logging via PSR-3, never touches any framework's service container. See [HTTP transport](./docs/http-transport.md).
 - **Laravel / Symfony bridges** — array-driven config, thin ServiceProvider / Bundle shells; framework packages are `suggest`-only, never forced.
 - **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models).
 - **Zero-key local loop (Ollama)** — `AI::ollama()` / `RelayFactory::ollama()` run chat with no API key; `OllamaEmbedder` handles both native `/api/embed` and OpenAI-compatible `/v1/embeddings`, so generation + vectorization + RAG stay fully offline and free. See [Ollama](./docs/ollama.md).
@@ -215,7 +233,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
 - **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
-- **Concurrent `batch()`** — fan out many chat requests via Guzzle promises with per-item retry/fallback/error isolation and an optional concurrency cap.
+- **Concurrent `batch()`** — fan out many chat requests over non-blocking `curl_multi` transfers (or Guzzle promises, if you pass a Guzzle client) with per-item retry/fallback/error isolation and an optional concurrency cap.
 - **Prompt helpers** — `Prompt::chat()` / `fewShot()` / `template()` and a fluent `Conversation` builder replace hand-written message arrays; they return plain DTOs, never hide them.
 - **Agent tool loop** — `AgentRunner` executes the tools the model asks for and feeds results back until a final answer; guarded by `max_turns` + canonical-signature loop detection, tool exceptions are fed back instead of aborting, and every turn reuses retry/fallback/circuit-breaking. Multiple tools in one turn run concurrently by default (`parallel_tools` / `max_tool_concurrency`; real concurrency requires Promise-returning handlers). Tool results can be trimmed to a char/token budget (`max_result_chars` / `result_compressor`), dangerous tools gated by an `on_approval` hook (serial + parallel), and tool schemas auto-generated from a callable's signature via `Tool::fromCallable()`. `runStreamed()` pushes each turn's text out as it is generated, returning the same `AgentResult` as `run()`.
 - **Prompt caching** — unified across three protocols: OpenAI/DeepSeek auto-caching needs zero config, Anthropic gets a `cache_control` breakpoint via `Message::cachedSystem()` (JSON-schema instructions are appended outside the breakpoint); `Usage::cachedTokens` / `cacheWriteTokens` normalize cache-hit and cache-write metrics, billed at roughly 1/10 the input price for long system prompts + RAG context.
@@ -243,6 +261,8 @@ All guides are in Chinese; code samples are language-neutral.
 - [Framework quick start](./docs/frameworks.md) — one-page setup for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Getting started](./docs/getting-started.md) — install → production config, troubleshooting table
 - [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
+- [HTTP transport](./docs/http-transport.md) — the three-method transport contract, cURL vs Guzzle vs PSR-18, timeouts, custom transports
+- [Upgrading to v2](./UPGRADING.md) — what changed when Guzzle became optional, and the four migration cases
 - [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence
 - [Guardrails](./docs/guardrails.md) — client-side token bucket, hard USD spend caps, fallback vs abort semantics
 - [Function calling](./docs/function-calling.md) — complete tool-call loops, streaming tool calls included

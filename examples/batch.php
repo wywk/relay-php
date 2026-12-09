@@ -16,14 +16,15 @@ declare(strict_types=1);
 
 require __DIR__.'/../vendor/autoload.php';
 
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Prompt;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Relay;
 
-$http = new Client(['timeout' => 60]);
+// null = Relay's built-in cURL transport, which is what makes batch()
+// concurrent (curl_multi) without any extra dependency.
+$http = null;
 
 $relay = new Relay(1, 300);
 

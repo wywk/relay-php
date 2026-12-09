@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Relay\Contracts;
 
-use GuzzleHttp\Promise\PromiseInterface;
+use Relay\Async\PromiseInterface;
 
 /**
  * A tool executor that can run calls concurrently.
@@ -29,7 +29,7 @@ interface AsyncToolExecutor
 {
     /**
      * @param  array<string, mixed>  $arguments  decoded ToolCall arguments
-     * @return PromiseInterface<string>  resolves to the string fed back to the model
+     * @return PromiseInterface|\GuzzleHttp\Promise\PromiseInterface resolves to the string fed back to the model
      */
-    public function executeAsync(string $name, array $arguments): PromiseInterface;
+    public function executeAsync(string $name, array $arguments);
 }

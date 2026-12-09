@@ -17,7 +17,6 @@ declare(strict_types=1);
 
 require __DIR__.'/../vendor/autoload.php';
 
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Middleware\CallbackMiddleware;
@@ -25,7 +24,8 @@ use Relay\Middleware\RedactionMiddleware;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Relay;
 
-$http = new Client(['timeout' => 30]);
+// null = Relay's built-in cURL transport, so nothing extra has to be installed.
+$http = null;
 
 $relay = new Relay(2, 300);
 

@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace Relay\Agent;
 
-use GuzzleHttp\Promise\Create;
-use GuzzleHttp\Promise\Utils;
+use Relay\Async\Promise;
 use Relay\Contracts\AsyncToolExecutor;
 use Relay\Contracts\ToolExecutor;
 use Relay\DTO\AgentResult;
@@ -438,11 +437,13 @@ final class AgentRunner
             $promises = [];
             foreach ($chunk as $call) {
                 try {
-                    $promises[] = $executor->executeAsync($call->name, $call->argumentsArray());
+                    // Executors written against v1 may return a Guzzle promise;
+                    // adapt() normalises those and wraps plain return values.
+                    $promises[] = Promise::adapt($executor->executeAsync($call->name, $call->argumentsArray()));
                 } catch (\Throwable $e) {
                     // A synchronous throw from executeAsync is treated like a
                     // rejected call: keep the batch alive with an error result.
-                    $promises[] = Create::promiseFor(ToolRegistry::error(sprintf(
+                    $promises[] = Promise::value(ToolRegistry::error(sprintf(
                         'Tool "%s" failed: %s',
                         $call->name,
                         $e->getMessage()
@@ -450,7 +451,7 @@ final class AgentRunner
                 }
             }
 
-            foreach (Utils::settle($promises)->wait() as $state) {
+            foreach (Promise::allSettled($promises)->wait() as $state) {
                 if ($state['state'] === 'fulfilled') {
                     $outputs[] = (string) $state['value'];
                 } else {

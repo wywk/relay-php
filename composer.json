@@ -6,15 +6,17 @@
     "keywords": ["php", "llm", "ai", "ai-framework", "openai", "deepseek", "qwen", "hyperf", "gateway", "api-client"],
     "require": {
         "php": "^7.4 || ^8.0",
-        "psr/http-client": "^1.0",
-        "psr/http-message": "^1.0 || ^2.0",
-        "psr/log": "^1.1 || ^2.0 || ^3.0",
-        "guzzlehttp/guzzle": "^7.9"
+        "psr/log": "^1.1 || ^2.0 || ^3.0"
     },
     "require-dev": {
-        "phpunit/phpunit": "^9.6 || ^10.5 || ^11.5"
+        "guzzlehttp/guzzle": "^7.9",
+        "phpunit/phpunit": "^9.6"
     },
     "suggest": {
+        "guzzlehttp/guzzle": "Optional: use Guzzle as the HTTP transport (GuzzleTransport), keeping handler-stack middleware and MockHandler tests. Without it Relay uses its built-in cURL transport.",
+        "psr/http-client": "Optional: plug any PSR-18 client in as the transport (Psr18Transport). Synchronous, no streaming.",
+        "psr/http-message": "Optional: required by Psr18Transport to build PSR-7 requests.",
+        "guzzlehttp/psr7": "Optional: a PSR-7 implementation used by Psr18Transport to build requests.",
         "hyperf/di": "Hyperf bridge (^2.2 || ^3.0): auto-discovered ConfigProvider injecting Relay and AI",
         "hyperf/config": "Hyperf bridge (^2.2 || ^3.0): read config/autoload/relay.php for the Hyperf bindings",
         "hyperf/cache": "Hyperf bridge (^2.2 || ^3.0): HyperfCacheStore for the retrieval cache",
@@ -38,7 +40,10 @@
         "check:docs": "php tools/check-doc-links.php"
     },
     "config": {
-        "sort-packages": true
+        "sort-packages": true,
+        "platform": {
+            "php": "7.4.33"
+        }
     },
     "extra": {
         "laravel": {

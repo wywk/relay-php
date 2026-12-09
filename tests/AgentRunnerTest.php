@@ -416,7 +416,8 @@ final class AgentRunnerTest extends TestCase
         });
 
         $sync = $registry->executeAsync('get_weather', ['city' => '北京']);
-        self::assertInstanceOf(PromiseInterface::class, $sync);
+        // v2: the registry returns Relay's own promise, not Guzzle's.
+        self::assertInstanceOf(\Relay\Async\PromiseInterface::class, $sync);
         self::assertSame('北京:晴', $sync->wait());
 
         $promised = new ToolRegistry();

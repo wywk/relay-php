@@ -14,7 +14,7 @@ $relay = RelayFactory::fromArray([
             'api_key' => getenv('DEEPSEEK_API_KEY'),
             'base_uri' => 'https://api.deepseek.com/v1',
             // 'type' => 'openai',        // 默认，可省略
-            // 'client' => $guzzleClient,  // 可选，省略时按 timeout 自动构建
+            // 'client' => $guzzleClient,  // 可选，省略时用内建 cURL 传输
         ],
         [
             'name' => 'claude',
@@ -58,7 +58,7 @@ $response = $relay->chat($chain, $request);
 | `circuit_store` | `CacheStore\|string\|array` | `null` | 可选；熔断状态持久化后端（实例 / 类型串 / 配置数组，走 `CacheStoreFactory`）。仅在 `failure_threshold > 0` 时构建，见 [reliability.md](./reliability.md) |
 | `max_retry_after_ms` | `int` | `0`（不限） | 429 服务端 `Retry-After` 提示的毫秒上限，防止异常长等待挂死请求 |
 | `json_repair` | `bool\|array` | `false`（关闭） | `chatJson()` 的 JSON 自动修复：本地清洗 + 可选 repair prompt 回灌，见 [getting-started](./getting-started.md#结构化输出) |
-| `timeout` | `float` | `30.0` | 自动构建 Guzzle client 时的超时秒数 |
+| `timeout` | `float` | `30.0` | 请求总超时秒数（流式也算在内），交给内建 cURL 或你传入的 client |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
 | `guards` | `list<mixed>` | `[]` | 限流 / 预算护栏：`['type' => 'rate_limit'\|'budget', ...]` 或 `Guard` 实例，见 [guardrails.md](./guardrails.md) |
 | `on_retry` | `callable` | `null` | `fn(string $provider, int $attempt, Throwable $e, int $delayMs)` |
@@ -77,7 +77,7 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 | `api_key` | `string` | ✓ | 非空 |
 | `base_uri` | `string` | ✓ | OpenAI-compatible 填到 `/v1`；Anthropic 填到 `/v1` |
 | `type` | `string` | | `'openai'`（默认）或 `'anthropic'` |
-| `client` | `ClientInterface` | | 自定义 Guzzle client（代理、日志中间件、超时细调）；省略时按 `timeout` 自动构建 |
+| `client` | `Transport\|ClientInterface` | | 自定义 HTTP 客户端：任意 `Relay\Http\Transport`、Guzzle client 或 PSR-18 client；省略时用内建 cURL 传输（零依赖，含流式与并发），见 [http-transport.md](./http-transport.md) |
 
 被 OpenAI-compatible 协议覆盖的服务：OpenAI、DeepSeek、通义（DashScope compatible-mode）、Moonshot、智谱、本地 Ollama / vLLM。
 

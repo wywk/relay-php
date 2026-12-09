@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Relay;
 
-use GuzzleHttp\Client;
-use GuzzleHttp\ClientInterface;
 use Psr\Log\LoggerInterface;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
@@ -82,7 +80,7 @@ use Relay\Retry\LinearRetryStrategy;
  *         ['type' => 'budget', 'limit' => 5.0, 'period' => 'day', 'prices' => [...]],
  *         $guardInstance,                      // any Relay\Contracts\Guard
  *     ],
- *     'timeout' => 30,                        // Guzzle timeout seconds
+ *     'timeout' => 30,                        // request timeout seconds (cURL or Guzzle)
  *     'logger' => ?LoggerInterface,
  *     'on_retry' => ?callable(string $provider, int $attempt, Throwable $e, int $delayMs),
  *     'on_fallback' => ?callable(string $from, ?string $to, ?Throwable $e),
@@ -419,7 +417,7 @@ final class RelayFactory
                 ? (string) $config['base_uri']
                 : 'http://127.0.0.1:11434/v1',
         ];
-        if (isset($config['client']) && $config['client'] instanceof ClientInterface) {
+        if (isset($config['client']) && is_object($config['client'])) {
             $provider['client'] = $config['client'];
         }
 
@@ -493,8 +491,8 @@ final class RelayFactory
      *     'base_uri'  => 'https://api.siliconflow.cn/v1',// required, non-empty
      *     'model'     => 'BAAI/bge-m3',                  // required, non-empty
      *     'dimensions'=> 1024,                           // optional; some models support it
-     *     'client'    => ?ClientInterface,               // optional, defaults to a Guzzle client
-     *     'timeout'   => 30,                             // Guzzle timeout seconds
+     *     'client'    => ?Transport|?ClientInterface,    // optional, defaults to the built-in cURL transport
+     *     'timeout'   => 30,                             // request timeout seconds
      * ]
      *
      * Any provider exposing an OpenAI-compatible /embeddings endpoint works:
@@ -523,12 +521,8 @@ final class RelayFactory
         }
         $apiKey = $hasKey ? $config['api_key'] : 'ollama';
 
-        $client = isset($config['client']) && $config['client'] instanceof ClientInterface
-            ? $config['client']
-            : new Client([
-                'base_uri' => $config['base_uri'],
-                'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
-            ]);
+        $http = $config['client'] ?? null;
+        $timeout = isset($config['timeout']) ? (float) $config['timeout'] : 30.0;
 
         // Ollama's native /api/embed endpoint returns {"embeddings": [...]} —
         // a shape the OpenAI parser cannot read. The dedicated embedder speaks
@@ -538,7 +532,9 @@ final class RelayFactory
                 $config['name'],
                 $config['base_uri'],
                 $config['model'],
-                $client
+                $http,
+                null,
+                $timeout
             );
         }
 
@@ -547,8 +543,9 @@ final class RelayFactory
             $apiKey,
             $config['base_uri'],
             $config['model'],
-            $client,
-            isset($config['dimensions']) ? (int) $config['dimensions'] : null
+            $http,
+            isset($config['dimensions']) ? (int) $config['dimensions'] : null,
+            $timeout
         );
     }
 
@@ -867,19 +864,13 @@ final class RelayFactory
                     }
                 }
 
-                $client = isset($spec['client']) && $spec['client'] instanceof ClientInterface
-                    ? $spec['client']
-                    : new Client([
-                        'base_uri' => $spec['base_uri'],
-                        'timeout' => isset($spec['timeout']) ? (float) $spec['timeout'] : 30.0,
-                    ]);
-
                 return new CohereReranker(
                     isset($spec['name']) ? (string) $spec['name'] : 'cohere',
                     $spec['api_key'],
                     $spec['base_uri'],
                     $spec['model'],
-                    $client
+                    $spec['client'] ?? null,
+                    isset($spec['timeout']) ? (float) $spec['timeout'] : 30.0
                 );
             }
 
@@ -1157,21 +1148,17 @@ final class RelayFactory
         // OpenAI-compatible header shape stays identical.
         $apiKey = $hasKey ? $item['api_key'] : 'ollama';
 
-        $client = isset($item['client']) && $item['client'] instanceof ClientInterface
-            ? $item['client']
-            : new Client([
-                'base_uri' => $item['base_uri'],
-                'timeout' => isset($config['timeout']) ? (float) $config['timeout'] : 30.0,
-            ]);
+        $http = $item['client'] ?? null;
+        $timeout = isset($config['timeout']) ? (float) $config['timeout'] : 30.0;
 
         if ($type === 'anthropic') {
-            return new AnthropicProvider($item['name'], $apiKey, $item['base_uri'], $client);
+            return new AnthropicProvider($item['name'], $apiKey, $item['base_uri'], $http, '2023-06-01', $timeout);
         }
         if ($type === 'openai' || $type === 'ollama') {
             // Ollama speaks the OpenAI-compatible /v1 protocol, so the same
             // provider handles both; only the key requirement differs (handled
             // above).
-            return new OpenAICompatibleProvider($item['name'], $apiKey, $item['base_uri'], $client);
+            return new OpenAICompatibleProvider($item['name'], $apiKey, $item['base_uri'], $http, $timeout);
         }
 
         throw new RelayException(

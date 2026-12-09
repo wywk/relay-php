@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Relay\Agent;
 
-use GuzzleHttp\Promise\Create;
-use GuzzleHttp\Promise\PromiseInterface;
+use Relay\Async\Promise;
+use Relay\Async\PromiseInterface;
 use Relay\Contracts\AsyncToolExecutor;
 use Relay\Contracts\ToolExecutor;
 use Relay\DTO\Tool;
@@ -87,7 +87,7 @@ final class ToolRegistry implements ToolExecutor, AsyncToolExecutor
             return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
         }
 
-        if ($value instanceof PromiseInterface) {
+        if ($value instanceof PromiseInterface || (is_object($value) && method_exists($value, 'wait'))) {
             // Synchronous path with an async handler: block and normalise.
             try {
                 $value = $value->wait();
@@ -109,7 +109,7 @@ final class ToolRegistry implements ToolExecutor, AsyncToolExecutor
     public function executeAsync(string $name, array $arguments): PromiseInterface
     {
         if (! isset($this->handlers[$name])) {
-            return Create::promiseFor(self::error(sprintf(
+            return Promise::value(self::error(sprintf(
                 'Unknown tool "%s". Available: %s',
                 $name,
                 implode(', ', array_keys($this->handlers)) ?: '(none)'
@@ -119,21 +119,20 @@ final class ToolRegistry implements ToolExecutor, AsyncToolExecutor
         try {
             $value = ($this->handlers[$name])($arguments);
         } catch (\Throwable $e) {
-            return Create::promiseFor(self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage())));
+            return Promise::value(self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage())));
         }
 
-        if ($value instanceof PromiseInterface) {
-            return $value->then(
-                static function ($resolved) {
-                    return self::stringify($resolved);
-                },
-                static function (\Throwable $e) use ($name) {
-                    return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
-                }
-            );
-        }
-
-        return Create::promiseFor(self::stringify($value));
+        // Any thenable (Relay's promise, a Guzzle promise from a handler
+        // written against v1) is adapted; a plain value is wrapped. Either way
+        // the chain resolves to a string.
+        return Promise::adapt($value)->then(
+            static function ($resolved) {
+                return self::stringify($resolved);
+            },
+            static function (\Throwable $e) use ($name) {
+                return self::error(sprintf('Tool "%s" failed: %s', $name, $e->getMessage()));
+            }
+        );
     }
 
     /**

@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 namespace Relay;
 
-use GuzzleHttp\Promise\Create;
-use GuzzleHttp\Promise\PromiseInterface;
-use GuzzleHttp\Promise\Utils;
+use Relay\Async\Promise;
+use Relay\Async\PromiseInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Relay\Contracts\AsyncProvider;
@@ -999,12 +998,25 @@ final class Relay
                     );
             }
 
-            foreach (Utils::all($promises)->wait() as $key => $result) {
+            foreach (Promise::all($promises)->wait() as $key => $result) {
                 $results[$key] = $result;
             }
         }
 
         return $results;
+    }
+
+    /**
+     * Normalise any thenable into Relay's promise type.
+     *
+     * Custom providers written against v1 return a Guzzle promise; adapting it
+     * keeps them working without asking every user to rewrite their provider.
+     *
+     * @param  mixed  $candidate
+     */
+    private function toPromise($candidate): PromiseInterface
+    {
+        return Promise::adapt($candidate);
     }
 
     /**
@@ -1025,13 +1037,13 @@ final class Relay
     {
         $count = count($chainNames);
         if ($index >= $count) {
-            return Create::rejectionFor(new RelayException('All providers failed.'));
+            return Promise::error(new RelayException('All providers failed.'));
         }
 
         $name = $chainNames[$index];
         $provider = $this->providers[$name] ?? null;
         if ($provider === null) {
-            return Create::rejectionFor(new RelayException(sprintf('Provider "%s" is not registered.', $name)));
+            return Promise::error(new RelayException(sprintf('Provider "%s" is not registered.', $name)));
         }
 
         $breaker = $this->breakerFor($name);
@@ -1057,12 +1069,14 @@ final class Relay
         $startedAt = microtime(true);
 
         if ($provider instanceof AsyncProvider) {
-            $promise = $provider->chatAsync($request);
+            // A third-party provider may still return an older promise type;
+            // normalise it so the rest of the chain only deals with ours.
+            $promise = $this->toPromise($provider->chatAsync($request));
         } else {
             try {
-                $promise = Create::promiseFor($provider->chat($request));
+                $promise = Promise::value($provider->chat($request));
             } catch (\Throwable $e) {
-                $promise = Create::rejectionFor($e);
+                $promise = Promise::error($e);
             }
         }
 

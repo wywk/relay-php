@@ -7,6 +7,7 @@ namespace Relay\Exceptions;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\RequestException;
 use Psr\Http\Message\ResponseInterface;
+use Relay\Http\TransportException;
 
 /**
  * Translates provider failures into the typed exception hierarchy.
@@ -47,16 +48,42 @@ final class ProviderErrorMapper
     }
 
     /**
-     * Map a non-2xx response into a specific provider exception.
+     * Map a non-2xx PSR-7 response into a specific provider exception.
      */
     public static function fromResponse(
         string $provider,
         ResponseInterface $response,
         ?\Throwable $previous = null
     ): ProviderException {
-        $status = $response->getStatusCode();
-        $body = (string) $response->getBody();
-        $requestId = self::extractRequestId($response, $body);
+        $headers = [];
+        foreach ($response->getHeaders() as $name => $values) {
+            $headers[strtolower($name)] = implode(', ', $values);
+        }
+
+        return self::fromStatus(
+            $provider,
+            $response->getStatusCode(),
+            $headers,
+            (string) $response->getBody(),
+            $previous
+        );
+    }
+
+    /**
+     * Map a status code plus raw headers/body into a specific provider
+     * exception. This is the transport-neutral core: both the PSR-7 path and
+     * the default cURL path funnel through it.
+     *
+     * @param  array<string, string>  $headers  lower-cased header names
+     */
+    public static function fromStatus(
+        string $provider,
+        int $status,
+        array $headers,
+        string $body,
+        ?\Throwable $previous = null
+    ): ProviderException {
+        $requestId = self::pickRequestId($headers, $body);
         $message = sprintf('[%s] HTTP %d: %s', $provider, $status, self::excerpt($body));
 
         if ($status === 401 || $status === 403) {
@@ -72,7 +99,7 @@ final class ProviderErrorMapper
                 $previous,
                 $requestId,
                 $body,
-                self::parseRetryAfter($response->getHeaderLine('Retry-After'))
+                self::parseRetryAfter((string) ($headers['retry-after'] ?? ''))
             );
         }
         if ($status >= 400 && $status < 500) {
@@ -83,6 +110,39 @@ final class ProviderErrorMapper
         }
 
         return new ProviderException($message, $status, $previous, $requestId, $body);
+    }
+
+    /**
+     * Map a transport failure into a provider exception.
+     *
+     * A TransportException either carries an HTTP status (the transport already
+     * read a non-2xx response) or represents a network-level failure.
+     */
+    public static function fromTransport(string $provider, TransportException $e): ProviderException
+    {
+        if ($e->isHttpError()) {
+            return self::fromStatus(
+                $provider,
+                (int) $e->status(),
+                $e->headers(),
+                $e->responseBody(),
+                $e
+            );
+        }
+
+        if (self::isTimeoutMessage($e->getMessage())) {
+            return new TimeoutException(
+                sprintf('[%s] request timed out: %s', $provider, $e->getMessage()),
+                0,
+                $e
+            );
+        }
+
+        return new ProviderException(
+            sprintf('[%s] HTTP request failed: %s', $provider, $e->getMessage()),
+            0,
+            $e
+        );
     }
 
     /**
@@ -112,10 +172,13 @@ final class ProviderErrorMapper
         return $delta < 0 ? 0 : $delta * 1000;
     }
 
-    private static function extractRequestId(ResponseInterface $response, string $body): ?string
+    /**
+     * @param  array<string, string>  $headers  lower-cased header names
+     */
+    private static function pickRequestId(array $headers, string $body): ?string
     {
         foreach (['x-request-id', 'x-requestid', 'request-id', 'cf-ray'] as $header) {
-            $value = trim($response->getHeaderLine($header));
+            $value = trim((string) ($headers[$header] ?? ''));
             if ($value !== '') {
                 return $value;
             }

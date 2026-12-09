@@ -23,8 +23,8 @@
 composer require relay-php/relay
 ```
 
-- PHP 7.4+（推荐 8.1+），Guzzle 7、PSR-3 日志接口是仅有的运行时依赖。
-- Laravel / Symfony / ThinkPHP 的桥接是 `suggest` 依赖，不装也能用。
+- PHP 7.4+（推荐 8.1+），运行时依赖只有 `psr/log`（HTTP 走内建 cURL，需要 `ext-curl`）。
+- Laravel / Symfony / ThinkPHP 的桥接是 `suggest` 依赖，不装也能用；Guzzle 同样是可选项，见 [HTTP 传输层](./http-transport.md)。
 
 ## 第一个请求
 
@@ -48,20 +48,18 @@ echo $ai->ask('你好，介绍一下你自己');
 需要自己安排 provider / 模型 / 钩子时，回到底层写法：
 
 ```php
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Relay;
 
-$http = new Client(['timeout' => 30]);
-
+// 第 4 个参数是「用哪个 HTTP 客户端」：省略 = 内建 cURL（零依赖）。
+// 也可以传 Guzzle client、PSR-18 client 或任意 Relay\Http\Transport。
 $relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
         'deepseek',
         getenv('DEEPSEEK_API_KEY'),
         'https://api.deepseek.com/v1',
-        $http,
     ));
 
 $response = $relay->chat(

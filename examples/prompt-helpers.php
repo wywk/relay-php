@@ -14,7 +14,6 @@ declare(strict_types=1);
 
 require __DIR__.'/../vendor/autoload.php';
 
-use GuzzleHttp\Client;
 use Relay\Conversation;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Prompt;
@@ -53,7 +52,8 @@ echo 'template says: '.$prompt.PHP_EOL;
 echo 'conversation history has '.count($conversation->toMessages()).' turns.'.PHP_EOL;
 
 // --- They are plain DTOs, so any Relay entry point accepts them ---
-$http = new Client(['timeout' => 30]);
+// null = Relay's built-in cURL transport, so nothing extra has to be installed.
+$http = null;
 $relay = new Relay(2, 300);
 $relay->addProvider(new OpenAICompatibleProvider(
     'deepseek',

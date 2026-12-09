@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-12-09
+
+### Changed — 移除 Guzzle 运行时依赖（自建 HTTP 传输层）
+
+**BREAKING**：这是本项目第一次大版本跃迁，破坏点只有一处半（见下），迁移成本见 [UPGRADING.md](./UPGRADING.md)。
+
+- **运行时依赖从 4 个降到 1 个**：`require` 现在只有 `php` 与 `psr/log`。`guzzlehttp/guzzle`、`psr/http-client`、`psr/http-message`、`guzzlehttp/psr7` 全部移到 `suggest`（`guzzlehttp/guzzle` 同时进 `require-dev` 供测试使用）。装一个 LLM 客户端不再连带装一个 HTTP 客户端和一整套 promise 库。
+- **为什么不用 PSR-18**：PSR-18 有两个结构性缺陷，恰好都压在 Relay 的核心路径上——(1) 无流式，`sendRequest()` 返回时 body 已完整收完，SSE 只能等结束再切行，打字机效果消失；(2) 无并发，没有 promise/future，`batch()` 只能退化成串行。想同时保住「零依赖」与「流式 + 真并发」，只能自己写传输层。
+- 新增 `Relay\Http\Transport` 三方法契约：`send()` / `stream()` / `sendAsync()`。配套 `HttpRequest`（刻意不用 PSR-7，只有 method/uri/headers/body/timeout/connectTimeout，因此默认实现零依赖）、`HttpResponse`（头名统一小写、`json()` / `isSuccessful()`）、`StreamingResponse`（`lines()` 逐行 yield）、`TransportException`（携带 `status()` / `headers()` / `responseBody()`，429 的 `Retry-After` 与上游 `request-id` 不再在传输层丢失）。
+- 新增 `Relay\Http\CurlTransport`（默认，约 370 行）：`send()` 用 `curl_exec`；`stream()` 手工 pump `curl_multi` + `CURLOPT_WRITEFUNCTION` 累积并按行切，`curl_multi_select` 返回 -1 时 `usleep(1000)` 避免忙等；`sendAsync()` 用**共享** multi handle、`CURLOPT_PRIVATE` 作 id、promise 的 tick 调 `pump()` 推进——这才是 `batch()` 真正并发的原因。非 2xx 一律抛 `TransportException`，流式则把错误体缓冲到最后一起抛（不污染业务行）。
+- 新增 `Relay\Http\GuzzleTransport`：把调用**委托**给 Guzzle client，而不是替换它，因此 v1 的 handler stack、`Middleware::history`、`MockHandler` 测试全部原样工作。两处必须正确：`options()` 里显式 `'http_errors' => false`（否则 Guzzle 自己抛异常，Retry-After / request-id / body 全丢，且绕过 `TransportException`）；`sendAsync()` 用 `requestAsync()` 而非 `sendAsync()`（后者只收 PSR-7 对象）。
+- 新增 `Relay\Http\Psr18Transport`：接任意 PSR-18 client。文档与代码注释里如实标注两项限制——无流式（先收完再按行切）、无并发（`wait()` 内同步执行）。`buildRequest()` 依次尝试 Guzzle PSR-7 → Nyholm → 抛异常，也可注入 request factory。
+- 新增 `Relay\Http\TransportResolver`：`Transport` 原样返回、`GuzzleHttp\ClientInterface` 包成 `GuzzleTransport`、`null` → `CurlTransport`、其余抛 `InvalidArgumentException`。Guzzle 类只在真的传入对象时才被引用，没装 Guzzle 的项目不会触发它的 autoload。
+- 新增 `Relay\Async\PromiseInterface` / `Relay\Async\Promise`：自建 promise（`then` / `wait` / `getState` / `isPending` / `isFulfilled` / `isRejected`），tick 驱动供 `curl_multi` 推进；`all()` fail-fast、`allSettled()` 不 fail-fast（按输入 key 保序，供 `AgentRunner` 对齐工具输出）、`value()` / `error()` / `adapt()`。
+- **破坏点（唯一实打实的）**：`AsyncProvider::chatAsync()` 与 `AsyncToolExecutor::executeAsync()` 的返回类型**去掉了**（docblock 写「Relay promise 或 Guzzle promise」）。如果接口写成 Relay 的 `PromiseInterface`，v1 里声明 `: GuzzleHttp\Promise\PromiseInterface` 的自定义实现会直接 fatal——去掉类型则新旧都能编译，`Promise::adapt()` 在运行时归一（含 drains Guzzle 全局任务队列，因为 Guzzle 的 `then()` 只入队不立即执行）。消费方受影响的只有 Guzzle 专有方法：`otherwise()` → `then(null, $fn)`，`Utils::all()` → `Promise::all()`，`Utils::settle()` → `Promise::allSettled()`（形状不同）。
+- **破坏点（半处）**：所有 `Provider` / `Embedder` / `Reranker` / `VectorStore` 的第 4 个参数从 `?ClientInterface` 放宽为「`Transport` | `ClientInterface` | `null`」，PHP 7.4 无 union type 故签名上不写类型。只在「继承并覆写构造函数且写了更窄类型声明」时才会咬人。`AnthropicProvider` 的 `$anthropicVersion` 之后新增了 `$timeout`。
+- 迁移：`OpenAICompatibleProvider` / `AnthropicProvider` / `OpenAICompatibleEmbedder` / `OllamaEmbedder` / `CohereReranker` / `MilvusVectorStore` 全部改走 transport，`Relay` / `AgentRunner` / `ToolRegistry` / `RelayFactory` 改用 `Relay\Async\Promise`。`ProviderErrorMapper` 抽出 `fromStatus()` / `fromTransport()` 两个传输中立入口，PSR-7 路径与 curl 路径汇入同一套状态码映射。
+- **修复**：`GuzzleTransport::stream()` 用 `Utils::readLine()` 时只 `rtrim("\r")`，行尾 `\n` 残留，与 `StreamingResponse` 契约（行不含换行）不一致。Provider 内部有 `trim()` 所以线上无感，但直接用 `lines()` 的调用方会拿到脏行。由新增测试发现。
+- `composer.json` 新增 `config.platform.php = 7.4.33`：否则 `doctrine/instantiator` 2.x、`symfony/deprecation-contracts` 3.x 会把 `composer.lock` 解成 PHP ≥ 8.0，CI 的 7.4 job 直接装不上。
+- 文档：新增 `docs/http-transport.md`（为什么自己写、三实现对比与选型、契约、超时语义、「不做的事」四条、装饰器式自定义传输、零依赖的确切含义）；新增 `UPGRADING.md`（四类迁移场景 + v1/v2 promise 对照表 + 检查清单）；中英 README 对比表「运行时依赖」行改为「只有 `psr/log`」，特性条目与文档索引入口同步；`docs/configuration.md` / `docs/getting-started.md` / `config/relay.php` / `RelayFactory` docblock 里的 Guzzle 措辞全部改写。
+- 示例：新增 `examples/custom-transport.php`（装饰器包住内建传输，加审计 header，离线可跑）；27 个示例里「`new Client(['timeout' => …])` 只为设超时」的写法改成第 4 参传 `null`（内建 cURL），保留基于 `MockHandler` 的离线示例用 Guzzle——那些本来就是在演示适配器。
+- 测试：新增 `tests/PromiseTest.php` 20 个用例（then 链、失败恢复、Promise 被 handler 返回时的归并、all/allSettled 保序、tick 驱动、子 promise 继承 tick、无驱动时 `wait()` 抛错而非挂死、首次结算生效、Guzzle promise 已 fulfilled 仍需 drain 队列）；新增 `tests/HttpTransportTest.php` 17 个用例（Resolver 四分支、真实 socket 上的 GET/POST/UTF-8、429 的 Retry-After + request-id + body、**流式首行早于传输结束**、流式错误体缓冲、**两个请求真并发**（手写的最小并发服务器先收满两个连接再一起回，串行客户端会直接卡死）、异步拒绝、Guzzle 适配器保留错误上下文、Psr18 适配器、自定义 Transport 注入到 Provider 的 chat + stream）。全量 **551 tests / 1581 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过），并额外在只映射 `Relay\` + `Psr\Log\` 的最小 autoloader 下验证 chat / stream / batch / streamResponse 端到端跑通（完全不经过 Composer，也不加载 Guzzle）。
+
 ## [1.32.0] - 2026-12-08
 
 ### Added — 限流与预算护栏（在请求发出之前做决定）

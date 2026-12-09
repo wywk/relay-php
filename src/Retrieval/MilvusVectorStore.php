@@ -4,12 +4,13 @@ declare(strict_types=1);
 
 namespace Relay\Retrieval;
 
-use GuzzleHttp\Client;
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
 use Relay\Contracts\VectorStore;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RelayException;
+use Relay\Http\HttpRequest;
+use Relay\Http\Transport;
+use Relay\Http\TransportException;
+use Relay\Http\TransportResolver;
 
 /**
  * VectorStore backed by Milvus REST API v2 (no official PHP SDK exists; the
@@ -33,7 +34,7 @@ final class MilvusVectorStore implements VectorStore
     private int $dimension;
     private string $metricType;
     private string $scoreMode;
-    private ClientInterface $client;
+    private Transport $transport;
 
     private bool $ensured = false;
 
@@ -61,9 +62,10 @@ final class MilvusVectorStore implements VectorStore
         $this->dimension = (int) $options['dimension'];
         $this->metricType = strtoupper((string) ($options['metric_type'] ?? 'COSINE'));
         $this->scoreMode = (string) ($options['score_mode'] ?? 'cosine');
-        $this->client = isset($options['client']) && $options['client'] instanceof ClientInterface
-            ? $options['client']
-            : new Client(['timeout' => isset($options['timeout']) ? (float) $options['timeout'] : 30.0]);
+        $this->transport = TransportResolver::resolve(
+            $options['client'] ?? null,
+            isset($options['timeout']) ? (float) $options['timeout'] : 30.0
+        );
 
         if ($options['auto_create'] ?? true) {
             $this->ensureCollection();
@@ -212,14 +214,16 @@ final class MilvusVectorStore implements VectorStore
     private function request(string $path, array $json): array
     {
         try {
-            $response = $this->client->request('POST', $this->baseUri.$path, [
-                'json' => $json,
-                'headers' => [
+            $response = $this->transport->send(HttpRequest::json(
+                'POST',
+                $this->baseUri.$path,
+                $json,
+                [
                     'Authorization' => $this->token,
                     'Accept' => 'application/json',
-                ],
-            ]);
-        } catch (GuzzleException $e) {
+                ]
+            ));
+        } catch (TransportException $e) {
             throw new ProviderException(
                 sprintf('[milvus] HTTP request failed (%s): %s', $path, $e->getMessage()),
                 0,
@@ -227,12 +231,7 @@ final class MilvusVectorStore implements VectorStore
             );
         }
 
-        $status = $response->getStatusCode();
-        if ($status < 200 || $status >= 300) {
-            throw new ProviderException(sprintf('[milvus] HTTP %d on %s', $status, $path));
-        }
-
-        $data = json_decode((string) $response->getBody(), true);
+        $data = json_decode($response->body(), true);
         if (! is_array($data)) {
             throw new ProviderException(sprintf('[milvus] invalid JSON on %s', $path));
         }

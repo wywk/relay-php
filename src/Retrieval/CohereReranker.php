@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace Relay\Retrieval;
 
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use Psr\Http\Message\ResponseInterface;
 use Relay\Contracts\Reranker;
 use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RelayException;
+use Relay\Http\HttpRequest;
+use Relay\Http\HttpResponse;
+use Relay\Http\Transport;
+use Relay\Http\TransportException;
+use Relay\Http\TransportResolver;
 
 /**
  * Reranker backed by an OpenAI/Cohere-compatible POST /rerank endpoint.
@@ -41,15 +43,19 @@ final class CohereReranker implements Reranker
     /** @var string */
     private string $model;
 
-    /** @var ClientInterface */
-    private ClientInterface $client;
+    /** @var Transport */
+    private Transport $transport;
 
+    /**
+     * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     */
     public function __construct(
         string $name,
         string $apiKey,
         string $baseUri,
         string $model,
-        ClientInterface $client
+        $http = null,
+        float $timeout = 30.0
     ) {
         foreach (['name', 'apiKey', 'baseUri', 'model'] as $field) {
             if (trim(${$field}) === '') {
@@ -61,7 +67,7 @@ final class CohereReranker implements Reranker
         $this->apiKey = $apiKey;
         $this->baseUri = $baseUri;
         $this->model = $model;
-        $this->client = $client;
+        $this->transport = TransportResolver::resolve($http, $timeout);
     }
 
     public function rerank(string $query, array $results): array
@@ -83,15 +89,17 @@ final class CohereReranker implements Reranker
         ];
 
         try {
-            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/rerank', [
-                'json' => $json,
-                'headers' => [
+            $response = $this->transport->send(HttpRequest::json(
+                'POST',
+                rtrim($this->baseUri, '/').'/rerank',
+                $json,
+                [
                     'Authorization' => 'Bearer '.$this->apiKey,
                     'Accept' => 'application/json',
-                ],
-            ]);
-        } catch (GuzzleException $e) {
-            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+                ]
+            ));
+        } catch (TransportException $e) {
+            throw ProviderErrorMapper::fromTransport($this->name, $e);
         }
 
         return $this->applyScores($response, $results);
@@ -104,14 +112,18 @@ final class CohereReranker implements Reranker
      * @param list<array<string, mixed>> $results
      * @return list<array<string, mixed>>
      */
-    private function applyScores(ResponseInterface $response, array $results): array
+    private function applyScores(HttpResponse $response, array $results): array
     {
-        $status = $response->getStatusCode();
-        if ($status < 200 || $status >= 300) {
-            throw ProviderErrorMapper::fromResponse($this->name, $response);
+        if (! $response->isSuccessful()) {
+            throw ProviderErrorMapper::fromStatus(
+                $this->name,
+                $response->status(),
+                $response->headers(),
+                $response->body()
+            );
         }
 
-        $data = json_decode((string) $response->getBody(), true);
+        $data = json_decode($response->body(), true);
         if (! is_array($data) || ! isset($data['results']) || ! is_array($data['results'])) {
             throw new ProviderException(sprintf('[%s] invalid /rerank response: missing "results".', $this->name));
         }

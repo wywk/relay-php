@@ -19,7 +19,6 @@ declare(strict_types=1);
 
 require __DIR__.'/../vendor/autoload.php';
 
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Providers\OpenAICompatibleProvider;
@@ -40,11 +39,12 @@ $pricing = [
 $provider = 'deepseek';
 $currency = 'CNY';
 
-$http = new Client(['timeout' => 60, 'read_timeout' => 120]);
+// null = Relay's built-in cURL transport; the trailing 120.0 is the timeout.
+$http = null;
 $relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
         $provider, getenv('DEEPSEEK_API_KEY') ?: 'sk-xxx',
-        'https://api.deepseek.com/v1', $http,
+        'https://api.deepseek.com/v1', $http, 120.0,
     ));
 
 // 汇总器：provider => [requests, promptTokens, completionTokens]

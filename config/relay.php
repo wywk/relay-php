@@ -83,7 +83,8 @@ return [
     //     'strip_comments' => false,
     // ],
 
-    // Guzzle request timeout in seconds.
+    // Request timeout in seconds (total, streaming included). Used by the
+    // built-in cURL transport, or by the Guzzle client when you pass one.
     'timeout' => 30,
 
     // PSR-3 logger instance (Laravel: new ThinkLogAdapter-less — use the

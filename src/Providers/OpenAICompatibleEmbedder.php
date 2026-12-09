@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Relay\Providers;
 
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use Psr\Http\Message\ResponseInterface;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\DTO\EmbeddingResponse;
 use Relay\Exceptions\ProviderErrorMapper;
+use Relay\Http\HttpRequest;
+use Relay\Http\HttpResponse;
+use Relay\Http\Transport;
+use Relay\Http\TransportException;
+use Relay\Http\TransportResolver;
 use Relay\Exceptions\RelayException;
 
 /**
@@ -34,25 +36,29 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
     /** @var string */
     private string $model;
 
-    /** @var ClientInterface */
-    private ClientInterface $client;
+    /** @var Transport */
+    private Transport $transport;
 
     /** @var int|null optional output dimensions (text-embedding-3, bge-m3) */
     private ?int $dimensions;
 
+    /**
+     * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     */
     public function __construct(
         string $name,
         string $apiKey,
         string $baseUri,
         string $model,
-        ClientInterface $client,
-        ?int $dimensions = null
+        $http = null,
+        ?int $dimensions = null,
+        float $timeout = 30.0
     ) {
         $this->name = $name;
         $this->apiKey = $apiKey;
         $this->baseUri = $baseUri;
         $this->model = $model;
-        $this->client = $client;
+        $this->transport = TransportResolver::resolve($http, $timeout);
         $this->dimensions = $dimensions;
     }
 
@@ -82,12 +88,14 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
         }
 
         try {
-            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/embeddings', [
-                'json' => $json,
-                'headers' => $this->headers(),
-            ]);
-        } catch (GuzzleException $e) {
-            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            $response = $this->transport->send(HttpRequest::json(
+                'POST',
+                rtrim($this->baseUri, '/').'/embeddings',
+                $json,
+                $this->headers()
+            ));
+        } catch (TransportException $e) {
+            throw ProviderErrorMapper::fromTransport($this->name, $e);
         }
 
         return $this->parseResponse($response);
@@ -104,16 +112,18 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
         ];
     }
 
-    private function parseResponse(ResponseInterface $response): EmbeddingResponse
+    private function parseResponse(HttpResponse $response): EmbeddingResponse
     {
-        $status = $response->getStatusCode();
-        $body = (string) $response->getBody();
-
-        if ($status < 200 || $status >= 300) {
-            throw ProviderErrorMapper::fromResponse($this->name, $response);
+        if (! $response->isSuccessful()) {
+            throw ProviderErrorMapper::fromStatus(
+                $this->name,
+                $response->status(),
+                $response->headers(),
+                $response->body()
+            );
         }
 
-        $data = json_decode($body, true);
+        $data = json_decode($response->body(), true);
         if (! is_array($data)) {
             throw new \Relay\Exceptions\ProviderException(sprintf('[%s] invalid JSON response', $this->name));
         }

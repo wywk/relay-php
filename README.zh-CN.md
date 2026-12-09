@@ -25,6 +25,24 @@
 
 如果你写的是原生 PHP / Symfony / Slim 后台 API，想接 DeepSeek、通义、Kimi 还能自动降级——没有趁手的选择。Relay 填这个坑。
 
+## 横向对比
+
+| | **Relay** | openai-php/client | Prism |
+| --- | --- | --- | --- |
+| **定位** | 生产级网关客户端：降级、护栏、RAG、可观测性 | 面向 OpenAI API 的薄客户端 | Laravel 的 LLM 工具包 |
+| **PHP** | 7.4 – 8.x | 8.2+ | 8.2+ |
+| **框架绑定** | 无 —— Laravel / Symfony / Hyperf / ThinkPHP 桥接均为可选 | 无 | 必须 Laravel 11+ |
+| **运行时依赖** | 只有 `psr/log` —— HTTP 走内建 cURL，Guzzle / PSR-18 可选 | PSR-18 + `php-http/discovery` | Laravel / `illuminate/*` |
+| **Provider** | 内置 DeepSeek、通义、Kimi、智谱、硅基流动、OpenAI、Claude、Ollama 预设 | OpenAI 协议；可用自定义 `base_uri` 接兼容端点 | 多驱动（OpenAI、Anthropic、Gemini、Ollama 等） |
+| **自动降级链** | 内建：重试 → 降级 → 熔断 | — | — |
+| **客户端限流 / 预算上限** | `RateLimitGuard` + `BudgetGuard` | — | — |
+| **结构化输出** | JSON Schema + 本地修复 + 重问 | — | JSON Schema |
+| **Agent 工具循环** | `AgentRunner`：并行工具、审批钩子、流式 | — | 支持工具，循环需自写 |
+| **RAG / 混合检索 / 精排** | BM25 + 向量 + RRF + 精排 + 语义缓存 | — | — |
+| **Trace / 成本 / 用量指标** | `CallTrace` + `CostEstimator` + `UsageMeter` | — | — |
+
+`—` 表示该能力不在对应包的公开范围内，而非无法实现。openai-php 和 Prism 是刻意做薄的，很多项目这样反而更合适。需要在一个客户端里跨厂商切换、带降级与生产护栏，选 Relay；只要一个最小的 OpenAI 客户端，选 openai-php；在 Laravel 11+ 上想要贴合框架的流畅 API，选 Prism。以上基于 2026 年 12 月的公开文档，实际选型前请以各自最新文档为准。
+
 ## 安装
 
 ```bash
@@ -192,7 +210,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 ## 特性
 
 - **一行接入的 `AI` 门面** — 内置 DeepSeek / 通义 / Kimi / 智谱 / 硅基流动 / OpenAI / Claude / Ollama 预设；`ask()` / `askStream()` / `askJson()` / `askBatch()` 自动记住默认链和模型，随时用 `relay()` 回到底层网关。
-- **框架无关** — HTTP 层基于 Guzzle，日志遵循 PSR-3，不碰任何框架的服务容器。
+- **框架无关** — HTTP 走 Relay 自己的传输层（内建 cURL，含流式与真并发），Guzzle / PSR-18 只作可选替换；日志遵循 PSR-3；不碰任何框架的服务容器。见 [HTTP 传输层](./docs/http-transport.md)。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
 - **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
@@ -209,7 +227,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
-- **并发 `batch()`** — 用 Guzzle promise 并发发多个请求，每路独立重试/降级/错误隔离，可选并发上限。
+- **并发 `batch()`** — 用非阻塞 `curl_multi` 并发发多个请求（传入 Guzzle client 时改走 Guzzle promise），每路独立重试/降级/错误隔离，可选并发上限。
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。工具结果可按字符/token 预算裁剪（`max_result_chars` / `result_compressor`），危险工具经 `on_approval` 钩子审批（串行/并行均生效），工具 Schema 可用 `Tool::fromCallable()` 从函数签名自动生成。`runStreamed()` 把每轮文本实时推出，返回的 `AgentResult` 与 `run()` 一致。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
@@ -235,6 +253,8 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [各框架接入总览](./docs/frameworks.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 一页式接入矩阵
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
+- [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、超时、自定义传输
+- [升级到 v2](./UPGRADING.md) — Guzzle 变成可选后有哪些变化，四类需要动手的情况
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化
 - [限流与预算护栏](./docs/guardrails.md) — 客户端令牌桶、美元花费硬上限、降级与中止的语义差异
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环（含流式工具调用）

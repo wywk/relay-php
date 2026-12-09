@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 require __DIR__.'/../vendor/autoload.php';
 
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Providers\OpenAICompatibleProvider;
 use Relay\Relay;
 
-$http = new Client(['timeout' => 30]);
+// null = Relay's built-in cURL transport, so no HTTP client is required.
+// Pass a Guzzle client, a PSR-18 client or any Relay\Http\Transport to bring
+// your own middleware, signing or mTLS instead.
+$http = null;
 
 $relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(

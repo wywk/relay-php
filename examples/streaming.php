@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use GuzzleHttp\Client;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\Message;
 use Relay\Providers\OpenAICompatibleProvider;
@@ -10,14 +9,16 @@ use Relay\Relay;
 
 require __DIR__.'/../vendor/autoload.php';
 
-$http = new Client(['timeout' => 60, 'read_timeout' => 120]);
+// null = Relay's built-in cURL transport. The trailing number is the total
+// request timeout in seconds; streaming answers are slow, so raise it.
+$http = null;
 
 $relay = (new Relay(2, 300))
     ->addProvider(new OpenAICompatibleProvider(
-        'deepseek', getenv('DEEPSEEK_API_KEY') ?: '', 'https://api.deepseek.com/v1', $http,
+        'deepseek', getenv('DEEPSEEK_API_KEY') ?: '', 'https://api.deepseek.com/v1', $http, 120.0,
     ))
     ->addProvider(new OpenAICompatibleProvider(
-        'qwen', getenv('DASHSCOPE_API_KEY') ?: '', 'https://dashscope.aliyuncs.com/compatible-mode/v1', $http,
+        'qwen', getenv('DASHSCOPE_API_KEY') ?: '', 'https://dashscope.aliyuncs.com/compatible-mode/v1', $http, 120.0,
     ));
 
 // stream() behaves like chat(): retry + fallback chain, but yields deltas as they arrive.

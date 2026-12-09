@@ -5,11 +5,7 @@ declare(strict_types=1);
 namespace Relay\Providers;
 
 use Generator;
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use GuzzleHttp\Promise\PromiseInterface;
-use GuzzleHttp\Psr7\Utils;
-use Psr\Http\Message\ResponseInterface;
+use Relay\Async\PromiseInterface;
 use Relay\Contracts\AsyncProvider;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
@@ -19,6 +15,11 @@ use Relay\DTO\ToolCall;
 use Relay\DTO\Usage;
 use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Exceptions\ProviderException;
+use Relay\Http\HttpRequest;
+use Relay\Http\HttpResponse;
+use Relay\Http\Transport;
+use Relay\Http\TransportException;
+use Relay\Http\TransportResolver;
 
 /**
  * Talks to the Anthropic Messages API (Claude models).
@@ -52,20 +53,24 @@ final class AnthropicProvider implements AsyncProvider
     /** @var string */
     private string $anthropicVersion;
 
-    /** @var ClientInterface */
-    private ClientInterface $client;
+    /** @var Transport */
+    private Transport $transport;
 
+    /**
+     * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     */
     public function __construct(
         string $name,
         string $apiKey,
         string $baseUri,
-        ClientInterface $client,
-        string $anthropicVersion = '2023-06-01'
+        $http = null,
+        string $anthropicVersion = '2023-06-01',
+        float $timeout = 30.0
     ) {
         $this->name = $name;
         $this->apiKey = $apiKey;
         $this->baseUri = $baseUri;
-        $this->client = $client;
+        $this->transport = TransportResolver::resolve($http, $timeout);
         $this->anthropicVersion = $anthropicVersion;
     }
 
@@ -77,44 +82,40 @@ final class AnthropicProvider implements AsyncProvider
     public function chat(ChatRequest $request): ChatResponse
     {
         try {
-            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/messages', [
-                'json' => $this->buildPayload($request),
-                'headers' => $this->headers(),
-            ]);
-        } catch (GuzzleException $e) {
-            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            return $this->parseResponse($this->transport->send($this->httpRequest($request, false)));
+        } catch (TransportException $e) {
+            throw ProviderErrorMapper::fromTransport($this->name, $e);
         }
-
-        return $this->parseResponse($response);
     }
 
     public function chatAsync(ChatRequest $request): PromiseInterface
     {
-        $promise = $this->client->requestAsync('POST', rtrim($this->baseUri, '/').'/messages', [
-            'json' => $this->buildPayload($request),
-            'headers' => $this->headers(),
-        ]);
-
-        return $promise->then(
-            function (ResponseInterface $response): ChatResponse {
+        return $this->transport->sendAsync($this->httpRequest($request, false))->then(
+            function (HttpResponse $response): ChatResponse {
                 return $this->parseResponse($response);
             },
             function (\Throwable $e): ChatResponse {
-                throw ProviderErrorMapper::fromThrowable($this->name, $e);
+                if ($e instanceof TransportException) {
+                    throw ProviderErrorMapper::fromTransport($this->name, $e);
+                }
+
+                throw $e;
             }
         );
     }
 
-    private function parseResponse(ResponseInterface $response): ChatResponse
+    private function parseResponse(HttpResponse $response): ChatResponse
     {
-        $status = $response->getStatusCode();
-        $body = (string) $response->getBody();
-
-        if ($status < 200 || $status >= 300) {
-            throw ProviderErrorMapper::fromResponse($this->name, $response);
+        if (! $response->isSuccessful()) {
+            throw ProviderErrorMapper::fromStatus(
+                $this->name,
+                $response->status(),
+                $response->headers(),
+                $response->body()
+            );
         }
 
-        $data = json_decode($body, true);
+        $data = json_decode($response->body(), true);
         if (! is_array($data)) {
             throw new ProviderException(sprintf('[%s] invalid JSON response', $this->name));
         }
@@ -133,50 +134,55 @@ final class AnthropicProvider implements AsyncProvider
 
     public function stream(ChatRequest $request): Generator
     {
+        $streaming = $this->transport->stream($this->httpRequest($request, true));
+
         try {
-            $response = $this->client->request('POST', rtrim($this->baseUri, '/').'/messages', [
-                'json' => $this->buildPayload($request),
-                'headers' => $this->headers(),
-                'stream' => true,
-            ]);
-        } catch (GuzzleException $e) {
-            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            foreach ($streaming->lines() as $line) {
+                $line = trim($line);
+
+                // Skip empty lines, SSE comments, and "event:" lines — each data
+                // payload already carries its event type in the "type" field.
+                if ($line === '' || strpos($line, ':') === 0) {
+                    continue;
+                }
+                if (strpos($line, 'data:') !== 0) {
+                    continue;
+                }
+
+                $payload = trim(substr($line, 5));
+                if ($payload === '[DONE]') {
+                    break;
+                }
+
+                $data = json_decode($payload, true);
+                if (! is_array($data)) {
+                    throw new ProviderException(sprintf('[%s] invalid JSON chunk in stream', $this->name));
+                }
+
+                $delta = self::deltaFromAnthropicEvent($data, $this->name);
+                if ($delta !== null) {
+                    yield $delta;
+                }
+            }
+        } catch (TransportException $e) {
+            throw ProviderErrorMapper::fromTransport($this->name, $e);
+        }
+    }
+
+    private function httpRequest(ChatRequest $request, bool $stream): HttpRequest
+    {
+        $headers = $this->headers();
+
+        if ($stream) {
+            $headers['Accept'] = 'text/event-stream';
         }
 
-        $status = $response->getStatusCode();
-        $body = $response->getBody();
-
-        if ($status < 200 || $status >= 300) {
-            throw ProviderErrorMapper::fromResponse($this->name, $response);
-        }
-
-        while (! $body->eof()) {
-            $line = trim(Utils::readLine($body));
-
-            // Skip empty lines, SSE comments, and "event:" lines — each data
-            // payload already carries its event type in the "type" field.
-            if ($line === '' || strpos($line, ':') === 0) {
-                continue;
-            }
-            if (strpos($line, 'data:') !== 0) {
-                continue;
-            }
-
-            $payload = trim(substr($line, 5));
-            if ($payload === '[DONE]') {
-                break;
-            }
-
-            $data = json_decode($payload, true);
-            if (! is_array($data)) {
-                throw new ProviderException(sprintf('[%s] invalid JSON chunk in stream', $this->name));
-            }
-
-            $delta = self::deltaFromAnthropicEvent($data, $this->name);
-            if ($delta !== null) {
-                yield $delta;
-            }
-        }
+        return HttpRequest::json(
+            'POST',
+            rtrim($this->baseUri, '/').'/messages',
+            $this->buildPayload($request),
+            $headers
+        );
     }
 
     /**

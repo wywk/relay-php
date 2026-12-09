@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace Relay\Providers;
 
-use GuzzleHttp\ClientInterface;
-use GuzzleHttp\Exception\GuzzleException;
-use Psr\Http\Message\ResponseInterface;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\DTO\EmbeddingResponse;
 use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RelayException;
+use Relay\Http\HttpRequest;
+use Relay\Http\HttpResponse;
+use Relay\Http\Transport;
+use Relay\Http\TransportException;
+use Relay\Http\TransportResolver;
 
 /**
  * Embedding client for a local Ollama runtime.
@@ -30,19 +32,23 @@ final class OllamaEmbedder implements EmbeddingProvider
     private string $baseUri;
     private string $model;
     private bool $openAiPath;
-    private ClientInterface $client;
+    private Transport $transport;
 
+    /**
+     * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     */
     public function __construct(
         string $name,
         string $baseUri,
         string $model,
-        ClientInterface $client,
-        ?bool $openAiPath = null
+        $http = null,
+        ?bool $openAiPath = null,
+        float $timeout = 30.0
     ) {
         $this->name = $name;
         $this->baseUri = rtrim($baseUri, '/');
         $this->model = $model;
-        $this->client = $client;
+        $this->transport = TransportResolver::resolve($http, $timeout);
         $this->openAiPath = $openAiPath ?? (substr($this->baseUri, -3) === '/v1');
     }
 
@@ -70,27 +76,31 @@ final class OllamaEmbedder implements EmbeddingProvider
         ];
 
         try {
-            $response = $this->client->request('POST', $this->baseUri.$path, [
-                'json' => $json,
-                'headers' => ['Accept' => 'application/json'],
-            ]);
-        } catch (GuzzleException $e) {
-            throw ProviderErrorMapper::fromThrowable($this->name, $e);
+            $response = $this->transport->send(HttpRequest::json(
+                'POST',
+                $this->baseUri.$path,
+                $json,
+                ['Accept' => 'application/json']
+            ));
+        } catch (TransportException $e) {
+            throw ProviderErrorMapper::fromTransport($this->name, $e);
         }
 
         return $this->parseResponse($response);
     }
 
-    private function parseResponse(ResponseInterface $response): EmbeddingResponse
+    private function parseResponse(HttpResponse $response): EmbeddingResponse
     {
-        $status = $response->getStatusCode();
-        $body = (string) $response->getBody();
-
-        if ($status < 200 || $status >= 300) {
-            throw ProviderErrorMapper::fromResponse($this->name, $response);
+        if (! $response->isSuccessful()) {
+            throw ProviderErrorMapper::fromStatus(
+                $this->name,
+                $response->status(),
+                $response->headers(),
+                $response->body()
+            );
         }
 
-        $data = json_decode($body, true);
+        $data = json_decode($response->body(), true);
         if (! is_array($data)) {
             throw new ProviderException(sprintf('[%s] invalid JSON response', $this->name));
         }
