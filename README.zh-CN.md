@@ -223,7 +223,9 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。`streamResponse()` 在照常 yield 每个增量的同时，把整条流折成终态 `ChatResponse`（全量文本、usage、装配好的工具调用）。
 - **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。可选 `json_repair` 先本地清洗（剥代码块 / 去尾随逗号 / 去寒暄，不额外调模型），仍不合法再把校验错误回灌重问，全程计入同一个 attempt。
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持，含流式：`ToolCallAssembler` 把分块到达的参数碎片拼成完整调用。
-- **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待。
+- **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待；上下文超长单独归类为 `ContextLengthException`。
+- **上下文超长自动裁剪** — provider 报 prompt 超长（OpenAI / Anthropic / 国产网关常见文案）时，`autoTrim()` 保留 system 与工具调用/结果对、成组减半历史并立即重试同一 provider；不盲目重试超长请求、不计熔断，裁剪不可行时直接降级下一个 provider。可用自定义 `trimmer`（如 `MessageWindow::fitTokens`），`chat()` / `stream()`（首块前）/ `chatJson()` 生效，trace 记 `context_trim`。
+- **对话级响应缓存** — `ResponseCache` 对 `chat()` 做精确匹配缓存：键含 provider 链 + 规范化请求（关联数组键序无关）；默认只缓存显式 `temperature <= 0`；命中零上游调用、零 token、跳过 Guard，trace 记 `cache_hit` 且 `providerUsed = 'cache'`；store 故障 fail-open；支持任意 `CacheStore` 跨进程共享。`stream()` / `chatJson()` / `batch()` 不走响应缓存。见 [response-cache](./docs/response-cache.md)。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
@@ -256,7 +258,8 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、超时、自定义传输
 - [升级到 v2](./UPGRADING.md) — Guzzle 变成可选后有哪些变化，四类需要动手的情况
-- [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化
+- [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化、上下文超长自动裁剪
+- [对话级响应缓存](./docs/response-cache.md) — `ResponseCache` 精确匹配缓存：键规则、命中语义、fail-open、与 Guard/trace 的关系、边界
 - [限流与预算护栏](./docs/guardrails.md) — 客户端令牌桶、美元花费硬上限、降级与中止的语义差异
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环（含流式工具调用）
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
@@ -324,6 +327,8 @@ composer test
 | `agent-tooling.php` | 离线：自动生成工具 Schema、结果压缩、审批钩子 |
 | `agent-session.php` | 离线：`Session` 跨 run 续聊——工具调用历史还原、system 不重复 |
 | `mcp-tools.php` | 离线：MCP stdio 客户端从真实子进程 server（`mcp-demo-server.php`）发现工具、注册到 Agent 并调用 |
+| `auto-trim.php` | 离线：400 `context_length_exceeded` → 自动裁剪历史并重试 → trace `context_trim` |
+| `response-cache.php` | 离线：第二次相同请求命中缓存（零调用/零 token），temperature=0.7 绕过缓存 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |

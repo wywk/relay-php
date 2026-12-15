@@ -71,6 +71,24 @@ return [
     // an absurd value. 0 = unlimited (server hint always wins, historical behaviour).
     // 'max_retry_after_ms' => 60000,
 
+    // Optional: automatic history trimming when a provider rejects the prompt
+    // as too long (ContextLengthException). Keeps system messages and tool
+    // call/result pairs, retries the same provider without consuming retries,
+    // and never counts toward the circuit breaker. See docs/reliability.md.
+    // true = defaults (max_attempts 2); or ['max_attempts' => 2, 'trimmer' => callable].
+    // 'auto_trim' => true,
+
+    // Optional: exact-match response cache for Relay::chat() (zero spend on a
+    // hit; skipped Guards; fail-open on store errors). Only requests with an
+    // explicit temperature <= 0 are cached unless allow_any_temperature is true.
+    // See docs/response-cache.md.
+    // 'response_cache' => [
+    //     'store' => ['type' => 'redis', 'host' => '127.0.0.1'],  // any CacheStoreFactory spec
+    //     'ttl' => 3600,
+    //     'prefix' => 'relay.response.',
+    //     'allow_any_temperature' => false,
+    // ],
+
     // Optional: JSON auto-repair for chatJson(). Locally cleans markdown fences,
     // trailing commas and surrounding prose (no extra model call); when still
     // invalid, optionally re-asks the model with the validation error.

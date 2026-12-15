@@ -121,3 +121,18 @@ $session = new Session($store, 'chat:user-42', 86400, static function (array $me
 ```
 
 因为 `MessageWindow` 成组保留工具调用与结果，裁剪后的历史仍能直接丢给 provider。会话持久化细节见 [agent.md](./agent.md)。
+
+## 与 Relay 的 `autoTrim()` 配合
+
+`Relay::autoTrim()`（v2.2.0）内置的裁剪策略就是这里 `MessageWindow::keepLast()` 的成组语义：provider 返回上下文超长时，保留全部 system、把非 system 历史减半并重试同一 provider，工具调用与结果不会拆开。想换成按 token 预算裁剪，给 `autoTrim` 传自定义 `trimmer`：
+
+```php
+$relay->autoTrim([
+    'max_attempts' => 2,
+    'trimmer' => static function (array $messages, int $round): array {
+        return MessageWindow::fitTokens($messages, 6000);
+    },
+]);
+```
+
+完整规则与可观测事件见 [reliability.md](./reliability.md) 第九节。

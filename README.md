@@ -229,7 +229,9 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Streaming** — SSE parsed into `StreamDelta`s; retry/fallback before the first chunk, no replay once output started. `streamResponse()` folds the stream into a terminal `ChatResponse` (full text, usage, assembled tool calls) while still yielding every delta.
 - **Structured output** — JSON Schema constrains model output; invalid JSON / violations trigger automatic retry and failover. Optional `json_repair` first cleans markdown fences / trailing commas / prose locally (no extra model call) and can re-ask with the validation error, all within one attempt.
 - **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported, streaming included: `ToolCallAssembler` merges argument fragments that arrive across chunks.
-- **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay.
+- **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay; prompt-too-long responses are classified as `ContextLengthException`.
+- **Context-overflow auto-trim** — when a provider rejects the prompt as too long (OpenAI / Anthropic / Chinese-gateway wording), `autoTrim()` keeps system messages and tool call/result pairs, halves the non-system history and retries the same provider immediately; an oversized request is never retried blindly, never trips the circuit breaker, and falls through to the next provider when trimming cannot help. Custom `trimmer` hook supported (e.g. `MessageWindow::fitTokens`); applies to `chat()`, `stream()` (before first chunk) and `chatJson()`, with a `context_trim` trace event.
+- **Response cache** — `ResponseCache` caches `chat()` answers by exact match: key covers provider chain + canonicalised request (associative key order irrelevant); only explicit `temperature <= 0` is cached by default; a hit skips providers and Guards (zero spend), records a `cache_hit` trace event with `providerUsed = 'cache'`, and works with any shared `CacheStore`; store errors are fail-open. `stream()` / `chatJson()` / `batch()` bypass the response cache. See [response-cache](./docs/response-cache.md).
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
 - **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
@@ -264,7 +266,8 @@ All guides are in Chinese; code samples are language-neutral.
 - [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
 - [HTTP transport](./docs/http-transport.md) — the three-method transport contract, cURL vs Guzzle vs PSR-18, timeouts, custom transports
 - [Upgrading to v2](./UPGRADING.md) — what changed when Guzzle became optional, and the four migration cases
-- [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence
+- [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence, context-overflow auto-trim
+- [Response cache](./docs/response-cache.md) — exact-match `ResponseCache`: key rules, hit semantics, fail-open behaviour, Guard/trace interaction, boundaries
 - [Guardrails](./docs/guardrails.md) — client-side token bucket, hard USD spend caps, fallback vs abort semantics
 - [Function calling](./docs/function-calling.md) — complete tool-call loops, streaming tool calls included
 - [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
@@ -330,6 +333,8 @@ the environment; `context-trimming.php` is fully offline:
 | `agent-tooling.php` | Offline: auto-generated tool schema, result compression, approval hook |
 | `agent-session.php` | Offline: `Session` persists across runs — tool-call history restored, system prompt not duplicated |
 | `mcp-tools.php` | Offline: MCP stdio client discovers tools from a live child server (`mcp-demo-server.php`), registers them on an Agent, runs calls |
+| `auto-trim.php` | Offline: 400 `context_length_exceeded` → history auto-trimmed and retried → `context_trim` trace event |
+| `response-cache.php` | Offline: second identical request hits the cache (zero calls/tokens), temperature=0.7 bypasses it |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `circuit-persistence.php` | Offline: breaker state survives a Relay rebuild via a shared store; Retry-After clamp |

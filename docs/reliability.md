@@ -3,7 +3,7 @@
 Relay 把 provider 层的失败统一映射成一套细分异常体系，并用可插拔的 `RetryStrategy` 决定重试等待时间。目标是：**既能一把梭捕获，也能按类型精确处理**，同时把服务端给出的 `Retry-After`、`request id` 透传出来。
 
 > **两条铁律**：
-> 1. 任何 provider 失败都会先重试、再切下一个——细分异常类型只为**可观测性与调用方决策**服务，不改变编排逻辑。
+> 1. 任何 provider 失败都会先重试、再切下一个——细分异常类型只为**可观测性与调用方决策**服务，不改变编排逻辑。**唯一例外是上下文超长（`ContextLengthException`）**：同一份超长请求重试没有意义，Relay 会按 `auto_trim` 裁剪历史或直接切下一个 provider，且不计入熔断（见第九节）。
 > 2. HTTP 429 且带 `Retry-After` 时，服务端指定的时间**永远优先**于重试策略——服务端最清楚何时能再接收请求。策略只作用于其他失败。
 
 ## 一、异常体系
@@ -13,6 +13,7 @@ RelayException (RuntimeException)
 ├── ProviderException          —— 所有 provider 失败的基类
 │   ├── AuthenticationException —— 401 / 403
 │   ├── RateLimitException      —— 429（带 retryAfterMs / requestId）
+│   ├── ContextLengthException  —— 400 / 413 / 422 且响应体命中上下文超长文案
 │   ├── InvalidRequestException —— 其他 4xx
 │   ├── TimeoutException        —— 传输层超时 / 408 / 504
 │   └── ServerException         —— 其他 5xx
@@ -32,6 +33,7 @@ RelayException (RuntimeException)
 | 401 / 403 | `AuthenticationException` |
 | 408 / 504 | `TimeoutException` |
 | 429 | `RateLimitException` |
+| 400 / 413 / 422 且 body 命中上下文超长文案（`context_length_exceeded`、`maximum context length`、`prompt is too long`、`上下文长度` 等） | `ContextLengthException` |
 | 其他 4xx | `InvalidRequestException` |
 | 其他 5xx | `ServerException` |
 
@@ -315,3 +317,39 @@ $relay->onRetry(function (string $provider, int $attempt, \Throwable $e, int $de
 - 策略返回的负值会被 clamp 到 0；
 - 熔断器和降级链不受策略影响——策略只控制同一 provider 内两次尝试之间的等待；
 - 未传策略时默认 `LinearRetryStrategy($retryDelayMs)`，与旧版完全一致。
+
+## 九、上下文超长自动裁剪（`auto_trim`）
+
+长会话 / 长 RAG 上下文顶到模型窗口时，provider 会返回 400（部分网关 413/422），Relay 识别为 `ContextLengthException`。默认行为就比旧版更聪明：**同一份超长请求不会盲目重试**、**不计入熔断**，直接降级到链里的下一个 provider；开启 `auto_trim` 后还会先裁剪历史再重试同一 provider：
+
+```php
+use Relay\RelayFactory;
+
+$relay = RelayFactory::fromArray([
+    'providers' => [...],
+    'auto_trim' => true,              // 默认 max_attempts = 2
+    // 'auto_trim' => ['max_attempts' => 3, 'trimmer' => function (array $messages, int $round) {
+    //     return MessageWindow::fitTokens($messages, 6000);
+    // }],
+]);
+```
+
+手动构造：`(new Relay(2, 300))->autoTrim(true)->addProvider(...)`。
+
+行为细节：
+
+- **默认裁剪策略**：保留所有 `system` 消息，非 system 历史按 `MessageWindow::keepLast()` **成组减半**——assistant 的工具调用与紧随其后的 tool 结果永远一起保留或一起丢弃，不会产生孤立的 tool 消息；最后一轮用户输入（含工具结果单元）不会被丢，若只剩它仍超长则放弃裁剪。
+- **重试方式**：每次裁剪后立刻重试**同一个 provider**，不消耗 `max_retries` 预算、不等待退避延迟；`max_attempts` 用完或无法再缩小时，直接走正常降级链（`onFallback` 照常触发）。
+- **不计熔断**：超长是请求侧问题，不是 provider 故障，既不触发 `recordFailure` 也不打开熔断器。
+- **自定义 trimmer**：`callable(list<Message> $messages, int $round): list<Message>`，返回必须仍是 `Message` 列表；返回值与输入完全一致视为「无法再缩」，停止重试；返回非数组 / 非 Message 抛 `RelayException`。
+- **生效入口**：`chat()`、`stream()`（仅首个 chunk 之前；开始输出后不再重放）、`chatJson()`（含 repair 轮次的异常）。异步 `batch()` 路径不覆盖。
+- **可观测性**：日志 `relay.context.trim`（provider / attempt / round / messages_before / messages_after）与 `relay.context.overflow`（放弃裁剪时）；传入 `CallTrace` 时记录 `context_trim` 事件（含同样的计数字段），被放弃的那次尝试记一条 `attempt_failed` 后接 `fallback`。
+- **与手工裁剪配合**：想自己控制策略就传 `trimmer`，例如用 `MessageWindow::fitTokens()` 或 `MessageWindow::fitChars()`；未开启 `auto_trim` 时旧行为保持不变（除「不再盲目重试同一超长请求 / 不计熔断」这条改进外）。
+
+```php
+$trace = new CallTrace();
+$relay->chat(['deepseek', 'qwen'], $request, $trace);
+// events 里会出现：
+// ['type' => 'context_trim', 'provider' => 'deepseek', 'attempt' => 1, 'round' => 1,
+//  'messages_before' => 14, 'messages_after' => 7, ...]
+```

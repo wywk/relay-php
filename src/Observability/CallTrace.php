@@ -60,6 +60,8 @@ final class CallTrace
      * - {type: attempt_ok, provider, attempt, duration_ms, usage_total_tokens, ts}
      * - {type: attempt_failed, provider, attempt, error, error_class, delay_ms, ts}
      * - {type: fallback, from, to, error, ts}
+     * - {type: context_trim, provider, attempt, round, messages_before, messages_after, ts}
+     * - {type: cache_hit, provider, model, ts}
      *
      * @var list<array<string, mixed>>
      */
@@ -215,6 +217,43 @@ final class CallTrace
         ];
     }
 
+    /**
+     * The provider rejected the prompt as too long and Relay shrank the message
+     * history before retrying the same provider (auto-trim). @internal called
+     * by Relay
+     */
+    public function recordContextTrim(
+        string $provider,
+        int $attempt,
+        int $messagesBefore,
+        int $messagesAfter,
+        int $round
+    ): void {
+        $this->events[] = [
+            'type' => 'context_trim',
+            'provider' => $provider,
+            'attempt' => $attempt,
+            'round' => $round,
+            'messages_before' => $messagesBefore,
+            'messages_after' => $messagesAfter,
+            'ts' => microtime(true),
+        ];
+    }
+
+    /**
+     * The response came from the response cache instead of a provider call.
+     * @internal called by Relay
+     */
+    public function recordCacheHit(?string $provider, string $model): void
+    {
+        $this->events[] = [
+            'type' => 'cache_hit',
+            'provider' => $provider,
+            'model' => $model,
+            'ts' => microtime(true),
+        ];
+    }
+
     // ---- Convenience accessors ------------------------------------------------
 
     /**
@@ -282,6 +321,21 @@ final class CallTrace
     {
         return $this->status === 'ok' && $this->failureCount() === 0
             && $this->circuitSkipCount() === 0 && ! $this->fellBack();
+    }
+
+    /**
+     * True when the response was served from the response cache without a
+     * provider call.
+     */
+    public function wasCacheHit(): bool
+    {
+        foreach ($this->events as $event) {
+            if (($event['type'] ?? '') === 'cache_hit') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

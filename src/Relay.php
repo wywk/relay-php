@@ -8,6 +8,8 @@ use Relay\Async\Promise;
 use Relay\Async\PromiseInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
+use Relay\Cache\ResponseCache;
+use Relay\Context\MessageWindow;
 use Relay\Contracts\AsyncProvider;
 use Relay\Contracts\CacheStore;
 use Relay\Contracts\Guard;
@@ -20,6 +22,7 @@ use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
 use Relay\DTO\Message;
 use Relay\DTO\Usage;
+use Relay\Exceptions\ContextLengthException;
 use Relay\Exceptions\GuardException;
 use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RateLimitException;
@@ -81,6 +84,12 @@ final class Relay
 
     /** @var Pipeline|null lazily built request middleware pipeline */
     private ?Pipeline $pipeline = null;
+
+    /** @var array{max_attempts: int, trimmer: callable|null}|null auto-trim policy; null = disabled */
+    private ?array $autoTrim = null;
+
+    /** @var ResponseCache|null exact-match cache for chat() responses */
+    private ?ResponseCache $responseCache = null;
 
     public function __construct(
         int $maxRetries = 2,
@@ -196,6 +205,191 @@ final class Relay
         }
 
         return $this->pipeline->transform($request);
+    }
+
+    /**
+     * Enable automatic history trimming when a provider rejects a request as
+     * too long ({@see ContextLengthException}).
+     *
+     * On overflow Relay drops older history (keeping every system message and
+     * tool call/result pairs) and retries the same provider without consuming
+     * the retry budget. The same oversized request is never retried blindly
+     * and the overflow does not count toward the circuit breaker. When
+     * trimming cannot shrink the request further, Relay moves on to the next
+     * provider in the chain.
+     *
+     * $config: true (defaults), false (disable) or an array:
+     *  - 'max_attempts' => int (default 2): trim-and-retry rounds per call
+     *  - 'trimmer' => callable(list<Message> $messages, int $round): list<Message>
+     *    custom shrinker; the default keeps system + roughly half of the
+     *    non-system history via MessageWindow::keepLast()
+     *
+     * Applies to chat(), stream() (before the first chunk) and chatJson();
+     * the async batch() path is not covered.
+     *
+     * @param bool|array<string, mixed> $config
+     */
+    public function autoTrim($config = true): self
+    {
+        $this->autoTrim = self::normalizeAutoTrim($config);
+
+        return $this;
+    }
+
+    /**
+     * Serve eligible {@see chat()} calls from an exact-match response cache
+     * instead of calling a provider. A cache hit skips guards and upstream
+     * calls entirely (zero spend) and records a `cache_hit` trace event.
+     *
+     * Cache store failures are fail-open: they are logged as
+     * `relay.cache.error` and the request proceeds to the providers.
+     */
+    public function responseCache(ResponseCache $cache): self
+    {
+        $this->responseCache = $cache;
+
+        return $this;
+    }
+
+    /**
+     * @param mixed $config
+     * @return array{max_attempts: int, trimmer: callable|null}|null
+     */
+    private static function normalizeAutoTrim($config): ?array
+    {
+        if ($config === null || $config === false) {
+            return null;
+        }
+        if ($config === true) {
+            $config = [];
+        }
+        if (! is_array($config)) {
+            throw new RelayException('autoTrim() expects a boolean or an options array.');
+        }
+
+        $attempts = array_key_exists('max_attempts', $config) ? (int) $config['max_attempts'] : 2;
+        if ($attempts < 1) {
+            throw new RelayException('autoTrim() max_attempts must be at least 1.');
+        }
+
+        $trimmer = null;
+        if (isset($config['trimmer'])) {
+            if (! is_callable($config['trimmer'])) {
+                throw new RelayException('autoTrim() trimmer must be callable.');
+            }
+            $trimmer = $config['trimmer'];
+        }
+
+        return ['max_attempts' => $attempts, 'trimmer' => $trimmer];
+    }
+
+    /**
+     * Build a trimmed copy of the request after a ContextLengthException.
+     * Returns null when auto-trim is disabled, the round budget is used up, or
+     * no safe reduction is possible (e.g. only the current prompt is left).
+     */
+    private function trimAfterOverflow(ChatRequest $request, int $round): ?ChatRequest
+    {
+        if ($this->autoTrim === null || $round >= $this->autoTrim['max_attempts']) {
+            return null;
+        }
+
+        $messages = $request->messages;
+
+        if ($this->autoTrim['trimmer'] !== null) {
+            $trimmer = $this->autoTrim['trimmer'];
+            $trimmed = $trimmer($messages, $round + 1);
+            if (! is_array($trimmed)) {
+                throw new RelayException('autoTrim trimmer must return a list of Relay\\DTO\\Message instances.');
+            }
+            $trimmed = array_values($trimmed);
+            foreach ($trimmed as $message) {
+                if (! $message instanceof Message) {
+                    throw new RelayException('autoTrim trimmer must return a list of Relay\\DTO\\Message instances.');
+                }
+            }
+        } else {
+            $nonSystem = 0;
+            foreach ($messages as $message) {
+                if ($message->role !== 'system') {
+                    $nonSystem++;
+                }
+            }
+            // Only the current turn (plus system prompts) is left: dropping it
+            // would change what the user asked, so give up instead.
+            if ($nonSystem <= 1) {
+                return null;
+            }
+            // Keep every system message and roughly half of the remaining
+            // history; MessageWindow keeps tool call/result groups intact.
+            $trimmed = MessageWindow::keepLast($messages, max(1, (int) floor($nonSystem / 2)));
+            if (count($trimmed) >= count($messages)) {
+                $trimmed = MessageWindow::keepLast($messages, 1);
+            }
+            $trimmed = array_values($trimmed);
+        }
+
+        if (self::sameMessages($messages, $trimmed)) {
+            return null;
+        }
+
+        return $request->withMessages($trimmed);
+    }
+
+    /**
+     * @param list<Message> $a
+     * @param list<Message> $b
+     */
+    private static function sameMessages(array $a, array $b): bool
+    {
+        if (count($a) !== count($b)) {
+            return false;
+        }
+        foreach (array_values($a) as $index => $message) {
+            if (! isset($b[$index]) || $message->toStorageArray() !== $b[$index]->toStorageArray()) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param list<string> $chain
+     */
+    private function readCachedResponse(array $chain, ChatRequest $request): ?ChatResponse
+    {
+        if ($this->responseCache === null) {
+            return null;
+        }
+        try {
+            return $this->responseCache->get($chain, $request);
+        } catch (\Throwable $e) {
+            $this->logger->warning('relay.cache.error', [
+                'op' => 'get',
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * @param list<string> $chain
+     */
+    private function writeCachedResponse(array $chain, ChatRequest $request, ChatResponse $response): void
+    {
+        if ($this->responseCache === null || ! $this->responseCache->isCacheable($request)) {
+            return;
+        }
+        try {
+            $this->responseCache->put($chain, $request, $response);
+        } catch (\Throwable $e) {
+            $this->logger->warning('relay.cache.error', [
+                'op' => 'put',
+                'error' => $e->getMessage(),
+            ]);
+        }
     }
 
     /**
@@ -364,6 +558,26 @@ final class Relay
             $trace->start('chat', $chainNames);
         }
 
+        if ($this->responseCache !== null && $this->responseCache->isCacheable($request)) {
+            $cached = $this->readCachedResponse($chainNames, $request);
+            if ($cached !== null) {
+                $model = $cached->model !== '' ? $cached->model : $request->model;
+                if ($trace !== null) {
+                    $trace->recordCacheHit($cached->provider, $model);
+                    $trace->finishOk('cache', $cached->finishReason, null, $model);
+                }
+                $this->fireTraceHooks($trace);
+                $this->logger->info('relay.cache.hit', [
+                    'model' => $model,
+                    'provider' => $cached->provider,
+                ]);
+
+                return $cached;
+            }
+        }
+
+        $trimRounds = 0;
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -436,8 +650,47 @@ final class Relay
                         'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
                     ]);
 
+                    $this->writeCachedResponse($chainNames, $request, $response);
+
                     return $response;
                 } catch (\Throwable $e) {
+                    if ($e instanceof ContextLengthException) {
+                        $trimmedRequest = $this->trimAfterOverflow($request, $trimRounds);
+                        if ($trimmedRequest !== null) {
+                            $messagesBefore = count($request->messages);
+                            $request = $trimmedRequest;
+                            $trimRounds++;
+                            $messagesAfter = count($request->messages);
+                            if ($trace !== null) {
+                                $trace->recordContextTrim($name, $attempt + 1, $messagesBefore, $messagesAfter, $trimRounds);
+                            }
+                            $this->logger->warning('relay.context.trim', [
+                                'provider' => $name,
+                                'attempt' => $attempt + 1,
+                                'round' => $trimRounds,
+                                'messages_before' => $messagesBefore,
+                                'messages_after' => $messagesAfter,
+                            ]);
+                            // Retry the same provider without spending retry budget or backoff delay.
+                            $attempt--;
+                            continue;
+                        }
+
+                        // Oversized prompt is a client-side problem: never retry it
+                        // blindly, never trip the breaker, just move down the chain.
+                        $lastError = $e;
+                        if ($trace !== null) {
+                            $trace->recordAttemptFailed($name, $attempt + 1, $e, 0);
+                        }
+                        $this->logger->warning('relay.context.overflow', [
+                            'provider' => $name,
+                            'attempt' => $attempt + 1,
+                            'error' => $e->getMessage(),
+                            'auto_trim' => $this->autoTrim !== null,
+                        ]);
+                        break;
+                    }
+
                     $lastError = $e;
                     if ($breaker !== null) {
                         if ($breaker->recordFailure()) {
@@ -546,6 +799,8 @@ final class Relay
             $trace->start('stream', $chainNames);
         }
 
+        $trimRounds = 0;
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -604,6 +859,40 @@ final class Relay
                         throw new RelayException(sprintf('Provider "%s" ended the stream without any chunks.', $name));
                     }
                 } catch (\Throwable $e) {
+                    if ($e instanceof ContextLengthException) {
+                        $trimmedRequest = $this->trimAfterOverflow($request, $trimRounds);
+                        if ($trimmedRequest !== null) {
+                            $messagesBefore = count($request->messages);
+                            $request = $trimmedRequest;
+                            $trimRounds++;
+                            $messagesAfter = count($request->messages);
+                            if ($trace !== null) {
+                                $trace->recordContextTrim($name, $attempt + 1, $messagesBefore, $messagesAfter, $trimRounds);
+                            }
+                            $this->logger->warning('relay.context.trim', [
+                                'provider' => $name,
+                                'attempt' => $attempt + 1,
+                                'round' => $trimRounds,
+                                'messages_before' => $messagesBefore,
+                                'messages_after' => $messagesAfter,
+                            ]);
+                            $attempt--;
+                            continue;
+                        }
+
+                        $lastError = $e;
+                        if ($trace !== null) {
+                            $trace->recordAttemptFailed($name, $attempt + 1, $e, 0);
+                        }
+                        $this->logger->warning('relay.context.overflow', [
+                            'provider' => $name,
+                            'attempt' => $attempt + 1,
+                            'error' => $e->getMessage(),
+                            'auto_trim' => $this->autoTrim !== null,
+                        ]);
+                        break;
+                    }
+
                     $lastError = $e;
                     if ($breaker !== null) {
                         if ($breaker->recordFailure()) {
@@ -834,6 +1123,8 @@ final class Relay
             $trace->start('chat_json', $chainNames);
         }
 
+        $trimRounds = 0;
+
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
             $name = $chainNames[$chainIdx];
             $provider = $this->providers[$name] ?? null;
@@ -882,6 +1173,40 @@ final class Relay
 
                     return $data;
                 } catch (\Throwable $e) {
+                    if ($e instanceof ContextLengthException) {
+                        $trimmedRequest = $this->trimAfterOverflow($request, $trimRounds);
+                        if ($trimmedRequest !== null) {
+                            $messagesBefore = count($request->messages);
+                            $request = $trimmedRequest;
+                            $trimRounds++;
+                            $messagesAfter = count($request->messages);
+                            if ($trace !== null) {
+                                $trace->recordContextTrim($name, $attempt + 1, $messagesBefore, $messagesAfter, $trimRounds);
+                            }
+                            $this->logger->warning('relay.context.trim', [
+                                'provider' => $name,
+                                'attempt' => $attempt + 1,
+                                'round' => $trimRounds,
+                                'messages_before' => $messagesBefore,
+                                'messages_after' => $messagesAfter,
+                            ]);
+                            $attempt--;
+                            continue;
+                        }
+
+                        $lastError = $e;
+                        if ($trace !== null) {
+                            $trace->recordAttemptFailed($name, $attempt + 1, $e, 0);
+                        }
+                        $this->logger->warning('relay.context.overflow', [
+                            'provider' => $name,
+                            'attempt' => $attempt + 1,
+                            'error' => $e->getMessage(),
+                            'auto_trim' => $this->autoTrim !== null,
+                        ]);
+                        break;
+                    }
+
                     $lastError = $e;
                     if ($breaker !== null) {
                         if ($breaker->recordFailure()) {

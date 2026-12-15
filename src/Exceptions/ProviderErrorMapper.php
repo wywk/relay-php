@@ -102,6 +102,9 @@ final class ProviderErrorMapper
                 self::parseRetryAfter((string) ($headers['retry-after'] ?? ''))
             );
         }
+        if (($status === 400 || $status === 413 || $status === 422) && self::looksLikeContextOverflow($body)) {
+            return new ContextLengthException($message, $status, $previous, $requestId, $body);
+        }
         if ($status >= 400 && $status < 500) {
             return new InvalidRequestException($message, $status, $previous, $requestId, $body);
         }
@@ -204,6 +207,51 @@ final class ProviderErrorMapper
     {
         return stripos($message, 'timed out') !== false
             || stripos($message, 'timeout') !== false;
+    }
+
+    /**
+     * Best-effort recognition of "prompt too long" error bodies across
+     * providers. Only consulted for 400 / 413 / 422, so unrelated 429 quota
+     * messages that mention tokens never reach here.
+     *
+     * Covered shapes:
+     *  - OpenAI / DeepSeek / Qwen compatible: code "context_length_exceeded",
+     *    "This model's maximum context length is ..."
+     *  - Anthropic: "prompt is too long: N tokens > M maximum"
+     *  - misc: "input is too long", "reduce the length of the messages",
+     *    Chinese gateways (上下文长度超限 / 输入超长 ...)
+     */
+    private static function looksLikeContextOverflow(string $body): bool
+    {
+        $haystack = strtolower($body);
+        if ($haystack === '') {
+            return false;
+        }
+
+        foreach ([
+            'context_length_exceeded',
+            'context length',
+            'context window',
+            'maximum context',
+            'max context',
+            'prompt is too long',
+            'input is too long',
+            'reduce the length of the messages',
+            'too many tokens',
+            'token limit',
+            'exceeds the model',
+            '上下文长度',
+            '上下文超长',
+            '输入超长',
+            '输入过长',
+            '内容过长',
+        ] as $needle) {
+            if (strpos($haystack, $needle) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function excerpt(string $body): string

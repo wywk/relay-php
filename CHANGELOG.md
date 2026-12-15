@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-12-15
+
+### Added — 上下文超长自动裁剪 + 对话级响应缓存
+
+- **新增 `Relay\Exceptions\ContextLengthException`（继承 `ProviderException`）**：`ProviderErrorMapper::fromStatus()` 对 400 / 413 / 422 识别上下文超长响应体，覆盖 OpenAI/DeepSeek/Qwen 的 `context_length_exceeded` / `maximum context length`、Anthropic 的 `prompt is too long`、`input is too long`、`reduce the length of the messages` 以及中文网关的「上下文长度超限 / 输入超长 / 内容过长」等文案；429 配额类消息（如 "too many tokens per minute"）仍归 `RateLimitException`，普通 400 仍是 `InvalidRequestException`。
+- **新增 `Relay::autoTrim($config = true)`**（`RelayFactory` 配置键 `auto_trim`）：上下文超长时保留全部 `system`、用 `MessageWindow::keepLast()` 把非 system 历史**成组减半**（工具调用与紧随的 tool 结果永远同进同退，不会产生孤立 tool 消息），然后**立即重试同一 provider**——不消耗 `max_retries` 预算、不等待退避。`max_attempts` 默认 2；`trimmer => callable(list<Message> $messages, int $round): list<Message>` 可自定义策略（如 `MessageWindow::fitTokens`），返回值与输入一致视为无法再缩而停止；非法配置 / 非法返回值抛 `RelayException`。
+- **超长语义改进**：无论是否开启 `auto_trim`，超长请求都**不再被盲目重试**、**不再计入熔断失败**（provider 本身健康，是请求太大），直接降级到链里的下一个 provider；开启 `auto_trim` 且裁剪成功时先同 provider 重试，裁剪不可行（只剩当前 prompt / 达到 `max_attempts` / trimmer 无进展）才降级。生效入口：`chat()`、`stream()`（仅首块之前，开始输出后不重放）、`chatJson()`；异步 `batch()` 不覆盖。
+- **可观测性**：新增日志 `relay.context.trim`（provider / attempt / round / messages_before / messages_after）与 `relay.context.overflow`；`CallTrace` 新增 `context_trim` 事件（含计数字段），放弃裁剪时仍记 `attempt_failed` 并接 `fallback`。
+- **新增 `Relay\Cache\ResponseCache`**：`chat()` 的精确匹配响应缓存，架在任意 `CacheStore` 上（`CacheStoreFactory` 的 redis / laravel / array / psr16 / 自定义实例；可跨进程共享）。键为 `prefix + sha256(规范化 JSON)`，包含 provider 链顺序与 **Middleware 处理后**的 `ChatRequest::toArray()`（model / messages / temperature / max_tokens / response_format / tools / tool_choice / extra）；关联数组递归按键排序（列表顺序保留），键序不同但语义相同的请求共享同一条目。响应编解码完整保留 `content` / `model` / `provider` / `usage`（含 cached、cache-write、reasoning 字段）/ `requestId` / `finishReason` / `reasoning` / `toolCalls`。
+- **缓存策略与语义**：默认只缓存显式 `temperature !== null && <= 0` 的请求（未设 temperature = provider 默认值，可能非确定性，故绕过）；`allow_any_temperature => true` 可放开。命中时跳过 Guard 与上游调用（零花费、不消耗令牌桶），trace 记 `cache_hit` 事件且 `providerUsed = 'cache'`、`usage = null`、`wasCacheHit() = true`、`wasClean() = true`，日志 `relay.cache.hit`；返回的 `ChatResponse` 仍带原始 usage 供观察，但不重复计入 `UsageMeter` / `CostEstimator`。store 读写异常 fail-open（记 `relay.cache.error`，`op` 为 get/put，请求照常走 provider）；坏条目视为 miss；提供 `forget()`。`ResponseCache` 选项：`ttl`（默认 3600，null 不过期）、`prefix`（默认 `relay.response.`）、`allow_any_temperature`。
+- **新增 `Relay::responseCache(ResponseCache $cache)`**（`RelayFactory` 配置键 `response_cache`，接受 `ResponseCache` 实例 / `CacheStore` 实例 / 数组 `['store' => CacheStoreFactory 规格, 'ttl' => ..., 'prefix' => ..., 'allow_any_temperature' => ...]`）。明确边界：仅 `chat()` 命中缓存，`stream()` / `streamResponse()` / `chatJson()` / `batch()` / `AgentRunner::runStreamed()` 不走响应缓存（文档「不做的事」列明）。
+- **`CallTrace` 新增**：`recordContextTrim()`（`context_trim` 事件）、`recordCacheHit()`（`cache_hit` 事件）与 `wasCacheHit()` 便捷判断。
+- 文档：新增 `docs/response-cache.md`（键规则、默认策略、命中语义、fail-open、边界与租户隔离提示）；`docs/reliability.md` 异常树 / 分类表更新并新增「九、上下文超长自动裁剪（`auto_trim`）」；`docs/context-window.md` 补 `autoTrim` 配合说明；`docs/configuration.md` 补 `auto_trim` / `response_cache` 行与示例；`config/relay.php` 补注释块；中英 README 特性条目 / 文档索引 / 示例表同步。
+- 示例：`examples/auto-trim.php`（离线：真实 400 `context_length_exceeded` → 裁剪 14 → 7 条消息重试 → 打印 `context_trim` 事件与第二轮载荷）、`examples/response-cache.php`（离线：第一次调用写缓存、第二次命中零调用零 token、`temperature=0.7` 绕过缓存）。
+- 测试：新增 `tests/AutoTrimTest.php` 14 个用例（6 类超长文案识别、非超长不误判、裁剪重试与消息计数、工具对保留、仅剩当前 prompt 放弃、`max_attempts` 渐进 8→4→2、自定义 trimmer 与无进展停止、流式首块前裁剪、`chatJson` 裁剪、未开启时降级、不计熔断、非法配置、`RelayFactory` 真实 HTTP 400 端到端）与 `tests/ResponseCacheTest.php` 13 个用例（字段完整还原、非零/空 temperature 绕过、`allow_any_temperature`、规范键与差异维度、键序无关命中、trace/日志/跳过 Guard、TTL 与前缀、坏条目、store 故障 fail-open、跨 Relay 共享、`forget`、`stream`/`chatJson` 绕过、`RelayFactory` 接线）。全量 **621 tests / 1960 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [2.1.1] - 2026-12-15
 
 ### Fixed — MCP client drops huge `serverInfo.icons` by default

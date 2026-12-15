@@ -31,6 +31,11 @@ $relay = RelayFactory::fromArray([
     'reset_timeout_ms' => 30000,
     'circuit_store' => ['type' => 'redis', 'host' => '127.0.0.1'],  // 可选：熔断状态跨请求共享
     'max_retry_after_ms' => 60000,  // 可选：429 Retry-After 上限，0 = 不限
+    'auto_trim' => true,            // 可选：上下文超长时裁剪历史并重试（见 reliability.md）
+    'response_cache' => [           // 可选：chat() 精确响应缓存（见 response-cache.md）
+        'store' => 'redis',
+        'ttl' => 3600,
+    ],
     'timeout' => 30,
     'middleware' => [
         ['type' => 'redaction', 'preset' => 'common', 'include_system' => false],
@@ -58,6 +63,8 @@ $response = $relay->chat($chain, $request);
 | `circuit_store` | `CacheStore\|string\|array` | `null` | 可选；熔断状态持久化后端（实例 / 类型串 / 配置数组，走 `CacheStoreFactory`）。仅在 `failure_threshold > 0` 时构建，见 [reliability.md](./reliability.md) |
 | `max_retry_after_ms` | `int` | `0`（不限） | 429 服务端 `Retry-After` 提示的毫秒上限，防止异常长等待挂死请求 |
 | `json_repair` | `bool\|array` | `false`（关闭） | `chatJson()` 的 JSON 自动修复：本地清洗 + 可选 repair prompt 回灌，见 [getting-started](./getting-started.md#结构化输出) |
+| `auto_trim` | `bool\|array` | `false`（关闭） | 上下文超长时自动裁剪历史并重试：`true` 或 `['max_attempts' => 2, 'trimmer' => callable]`，见 [reliability.md](./reliability.md) 第九节 |
+| `response_cache` | `ResponseCache\|CacheStore\|array` | `null`（关闭） | `chat()` 精确响应缓存：`['store' => CacheStoreFactory 规格, 'ttl' => 3600, 'prefix' => 'relay.response.', 'allow_any_temperature' => false]`，见 [response-cache.md](./response-cache.md) |
 | `timeout` | `float` | `30.0` | 请求总超时秒数（流式也算在内），交给内建 cURL 或你传入的 client |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
 | `guards` | `list<mixed>` | `[]` | 限流 / 预算护栏：`['type' => 'rate_limit'\|'budget', ...]` 或 `Guard` 实例，见 [guardrails.md](./guardrails.md) |
@@ -117,7 +124,10 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 
 ## 与 `new Relay()` 构造参数的对应
 
-`new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、guards、hooks 只能通过 `addProvider` / `addMiddleware` / `addGuard` / `onRetry` / `onFallback` 运行时注册。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
+`new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、guards、hooks 只能通过 `addProvider` / `addMiddleware` / `addGuard` / `onRetry` / `onFallback` 运行时注册；`auto_trim` 与 `response_cache` 分别用 `autoTrim($config)` / `responseCache(new ResponseCache($store, $options))` 挂到手动构造的实例上。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
+
+- `auto_trim`：`true` 或 `['max_attempts' => 2, 'trimmer' => callable(array $messages, int $round): array]`；细节与裁剪规则见 [reliability.md](./reliability.md) 第九节。
+- `response_cache`：`ResponseCache` 实例、`CacheStore` 实例，或 `['store' => CacheStoreFactory 规格, 'ttl' => ?int, 'prefix' => string, 'allow_any_temperature' => bool]`；细节与边界见 [response-cache.md](./response-cache.md)。
 
 ## `retrieval_cache`（RAG 检索缓存）
 

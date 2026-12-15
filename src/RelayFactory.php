@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Relay;
 
 use Psr\Log\LoggerInterface;
+use Relay\Cache\ResponseCache;
+use Relay\Contracts\CacheStore;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
 use Relay\Contracts\Guard;
@@ -74,6 +76,8 @@ use Relay\Retry\LinearRetryStrategy;
  *     'circuit_store' => null,                 // optional CacheStore (instance|type|array): persists breaker state across requests
  *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
  *     'json_repair' => false,                  // true | ['repair_prompt'=>true,'max_repair_attempts'=>1,'trailing_commas'=>true,...]
+ *     'auto_trim' => false,                    // true | ['max_attempts'=>2,'trimmer'=>callable]: shrink history on context-length errors
+ *     'response_cache' => null,                // ResponseCache | CacheStore | ['store'=>CacheStoreFactory spec,'ttl'=>3600,'prefix'=>'relay.response.','allow_any_temperature'=>false]
  *     'guards' => [                            // call-level guards: rate limiting / spend caps
  *         ['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0,
  *          'store' => ['type' => 'redis', ...], 'per_model' => false],
@@ -139,6 +143,14 @@ final class RelayFactory
             isset($config['max_retry_after_ms']) ? (int) $config['max_retry_after_ms'] : 0,
             $config['json_repair'] ?? null
         );
+
+        if (isset($config['auto_trim']) && $config['auto_trim'] !== false) {
+            $relay->autoTrim($config['auto_trim']);
+        }
+
+        if (isset($config['response_cache']) && $config['response_cache'] !== false) {
+            $relay->responseCache(self::buildResponseCache($config['response_cache']));
+        }
 
         foreach (array_values($providers) as $index => $item) {
             $relay->addProvider(self::buildProvider($item, $index, $config));
@@ -1164,5 +1176,34 @@ final class RelayFactory
         throw new RelayException(
             sprintf('Relay config error: providers[%d] has an unknown type "%s" (expected "openai", "anthropic" or "ollama").', $index, $type)
         );
+    }
+
+    /**
+     * Build a ResponseCache from an instance, a bare CacheStore or a config array.
+     *
+     * Config array keys: store (CacheStoreFactory spec, default auto-detect),
+     * ttl (int|null, default 3600), prefix (string), allow_any_temperature (bool).
+     *
+     * @param mixed $spec
+     */
+    private static function buildResponseCache($spec): ResponseCache
+    {
+        if ($spec instanceof ResponseCache) {
+            return $spec;
+        }
+        if ($spec instanceof CacheStore) {
+            return new ResponseCache($spec);
+        }
+        if ($spec === true) {
+            $spec = [];
+        }
+        if (! is_array($spec)) {
+            throw new RelayException('Relay config error: "response_cache" must be a ResponseCache instance, a CacheStore or a config array.');
+        }
+
+        $storeSpec = array_key_exists('store', $spec) ? $spec['store'] : null;
+        unset($spec['store']);
+
+        return new ResponseCache(CacheStoreFactory::create($storeSpec), $spec);
     }
 }
