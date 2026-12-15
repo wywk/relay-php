@@ -124,6 +124,17 @@ $tools = $bridge->tools();            // list<Relay\DTO\Tool>，不注册只拿�
 - 通知订阅（如 `notifications/tools/list_changed`）、取消（`notifications/cancelled`）、进度通知、自动重连均未实现；`tools/list` 每次调用实时获取。
 - 工具重名：清洗/加前缀后若仍重名，后注册的覆盖先注册的（与 `ToolRegistry` 语义一致）。
 
+## 真实 server 冒烟验证
+
+仓库自带 `tools/mcp-smoke.php`（手动运行、不进 CI，CI 依赖内嵌的假 server 保持离线可复现）：对官方参考 server `@modelcontextprotocol/server-everything` 与 `@modelcontextprotocol/server-filesystem` 实际走一遍握手、工具发现、文本与图片结果展平、未知工具错误、`isError` 回填、`McpToolBridge` 注册到 AgentRunner、真实文件读写，以及 `close()` 后的进程回收检查。
+
+```bash
+npm install -g @modelcontextprotocol/server-everything @modelcontextprotocol/server-filesystem
+php tools/mcp-smoke.php
+```
+
+最新版 server 需要 Node >= 24；较早的 1.0.0 版本可在 Node 16+ 运行。已在 PHP 7.4（Node 16 + server 1.0.0）与 PHP 8.2（Node 24 + server 2.4.1 / 2.4.3）上各跑通 14 项检查，协议版本均为 `2025-06-18`。
+
 ## 相关文档
 
 - [Agent 工具循环](./agent.md) — 工具注册、并行执行、审批钩子、会话持久化
