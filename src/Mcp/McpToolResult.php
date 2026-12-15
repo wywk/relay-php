@@ -60,8 +60,30 @@ final class McpToolResult
      */
     public function text(): string
     {
+        $text = self::flattenContent($this->content);
+        if ($text === '' && $this->structuredContent !== null) {
+            $encoded = json_encode($this->structuredContent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($encoded !== false) {
+                return $encoded;
+            }
+        }
+
+        return $text;
+    }
+
+    /**
+     * Flatten MCP content blocks (text / image / audio / resource /
+     * resource_link) into readable text. Shared with prompt messages.
+     *
+     * @param list<array<string, mixed>> $content
+     */
+    public static function flattenContent(array $content): string
+    {
         $parts = [];
-        foreach ($this->content as $block) {
+        foreach ($content as $block) {
+            if (! is_array($block)) {
+                continue;
+            }
             $type = isset($block['type']) && is_string($block['type']) ? $block['type'] : '';
 
             if ($type === 'text' && isset($block['text']) && is_string($block['text'])) {
@@ -98,13 +120,6 @@ final class McpToolResult
             $encoded = json_encode($block, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if ($encoded !== false) {
                 $parts[] = $encoded;
-            }
-        }
-
-        if ($parts === [] && $this->structuredContent !== null) {
-            $encoded = json_encode($this->structuredContent, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-            if ($encoded !== false) {
-                return $encoded;
             }
         }
 

@@ -44,6 +44,12 @@ final class McpToolBridge
     /** @var array<string, bool> */
     private array $exclude = [];
 
+    /** @var array<string, string> exposed name => original MCP name, for sync() */
+    private array $registered = [];
+
+    /** @var bool set when the server sends notifications/tools/list_changed */
+    private bool $dirty = false;
+
     /**
      * @param array<string, mixed> $options prefix (string), only (list<string>),
      *        exclude (list<string>)
@@ -69,6 +75,20 @@ final class McpToolBridge
                 $this->exclude = $set;
             }
         }
+
+        $client->onNotification(function (array $notification): void {
+            if (($notification['method'] ?? '') === 'notifications/tools/list_changed') {
+                $this->dirty = true;
+            }
+        });
+    }
+
+    /**
+     * True when the server announced a tools/list change since the last sync.
+     */
+    public function isDirty(): bool
+    {
+        return $this->dirty;
     }
 
     /**
@@ -107,6 +127,7 @@ final class McpToolBridge
 
         $client = $this->client;
         $count = 0;
+        $this->registered = [];
 
         foreach ($client->listTools() as $mcpTool) {
             if (! $this->allows($mcpTool->name)) {
@@ -117,21 +138,119 @@ final class McpToolBridge
                 continue;
             }
 
-            $original = $mcpTool->name;
-            $handler = static function (array $arguments) use ($client, $original): string {
-                $result = $client->callTool($original, $arguments);
-                if ($result->isError) {
-                    throw new McpToolException($original, $result);
-                }
-
-                return $result->text();
-            };
-
-            $target->register($mcpTool->toTool($exposed), $handler);
+            $target->register($mcpTool->toTool($exposed), $this->handlerFor($mcpTool->name));
+            $this->registered[$exposed] = $mcpTool->name;
             $count++;
         }
 
+        $this->dirty = false;
+
         return $count;
+    }
+
+    /**
+     * Re-fetch tools/list and reconcile the target registry with it: new tools
+     * are registered, changed definitions are overwritten, and tools this
+     * bridge previously registered that disappeared (or are now filtered out)
+     * are removed. Tools registered by the application are never touched.
+     *
+     * @param AgentRunner|ToolRegistry $target
+     * @return array{added: int, updated: int, removed: int}
+     */
+    public function sync($target): array
+    {
+        $registry = $this->registryFor($target);
+        $client = $this->client;
+        $current = [];
+
+        foreach ($client->listTools() as $mcpTool) {
+            if (! $this->allows($mcpTool->name)) {
+                continue;
+            }
+            $exposed = $this->exposedName($mcpTool->name);
+            if ($exposed === '') {
+                continue;
+            }
+            $current[$exposed] = $mcpTool;
+        }
+
+        $added = 0;
+        $updated = 0;
+        $removed = 0;
+
+        foreach ($current as $exposed => $mcpTool) {
+            $wasOurs = isset($this->registered[$exposed]);
+            $registry->register($mcpTool->toTool($exposed), $this->handlerFor($mcpTool->name));
+            $this->registered[$exposed] = $mcpTool->name;
+            if ($wasOurs) {
+                $updated++;
+            } else {
+                $added++;
+            }
+        }
+
+        foreach ($this->registered as $exposed => $original) {
+            if (! isset($current[$exposed])) {
+                $registry->remove($exposed);
+                unset($this->registered[$exposed]);
+                $removed++;
+            }
+        }
+
+        $this->dirty = false;
+
+        return ['added' => $added, 'updated' => $updated, 'removed' => $removed];
+    }
+
+    /**
+     * Sync only when a notifications/tools/list_changed arrived since the last
+     * sync. Wire this into AgentRunner's `before_turn` hook:
+     *
+     *     'before_turn' => fn() => $bridge->syncIfDirty($agent)
+     *
+     * @param AgentRunner|ToolRegistry $target
+     * @return array{added: int, updated: int, removed: int}|null null when clean
+     */
+    public function syncIfDirty($target): ?array
+    {
+        if (! $this->dirty) {
+            return null;
+        }
+
+        return $this->sync($target);
+    }
+
+    /**
+     * @param AgentRunner|ToolRegistry $target
+     */
+    private function registryFor($target): ToolRegistry
+    {
+        if ($target instanceof ToolRegistry) {
+            return $target;
+        }
+        if ($target instanceof AgentRunner) {
+            $executor = $target->executor();
+            if ($executor instanceof ToolRegistry) {
+                return $executor;
+            }
+            throw new RelayException('McpToolBridge::sync() requires an AgentRunner backed by the default ToolRegistry.');
+        }
+
+        throw new RelayException('McpToolBridge::sync() expects an AgentRunner or ToolRegistry instance.');
+    }
+
+    private function handlerFor(string $originalName): callable
+    {
+        $client = $this->client;
+
+        return static function (array $arguments) use ($client, $originalName): string {
+            $result = $client->callTool($originalName, $arguments);
+            if ($result->isError) {
+                throw new McpToolException($originalName, $result);
+            }
+
+            return $result->text();
+        };
     }
 
     private function allows(string $name): bool

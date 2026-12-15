@@ -161,3 +161,12 @@ final class AuditingTransport implements \Relay\Http\Transport
 - CI 的依赖矩阵用 `config.platform.php = 7.4.33` 解析，保证 `composer.lock` 在任何版本的 PHP 上都能装上——否则一个开发依赖（`doctrine/instantiator` 2.x）就会让 PHP 7.4 的 job 直接失败。
 
 验证方式不是「读 composer.json 相信它」，而是真的在只有 `relay` + `psr/log` 的环境里跑通 chat / stream / batch / streamResponse。`tests/HttpTransportTest.php` 里的流式与并发用例跑在真实 socket 上（`php -S` 与一个手写的最小并发服务器），因为这两件事用 mock 证明不了。
+
+## 九、Hyperf / Swoole 协程
+
+在没有协程的运行环境里 `CurlTransport` 是同步阻塞的：一个请求占住一个 worker。Hyperf（Swoole 协程）下的接入方式：
+
+- `Relay\Integrations\Hyperf\RelayFactoryBridge`（v2.3.0 起）在容器里能解析 `Hyperf\Guzzle\ClientFactory` 时，会自动为未显式配置 `client` 的 provider 注入**协程版 Guzzle client**；请求经由现有的 `GuzzleTransport` 交给 Swoole 协程 HTTP handler，不再阻塞协程。没有安装 `hyperf/guzzle` 时保持原样（内建 `CurlTransport`），`composer.json` 也没有强制依赖它。
+- 手动构造时同样可以直接把协程 client 传给第 4 个参数：`new OpenAICompatibleProvider(..., $hyperfGuzzleClient)` 或 `RelayFactory` 的 provider `'client'` 配置。
+
+**尚未验证 / 未交付**：本地开发容器没有 `ext-swoole`，尚未实测「Hyperf 协程 Guzzle 在流式 SSE 下是否逐块增量返回」以及 `CurlTransport` 在 `SWOOLE_HOOK_ALL` 下的行为；如果协程 Guzzle 对流式做了整体缓冲，stream 仍会拿到完整响应但失去打字机时延（同步聊天、非流式调用与 `batch()` 的并发不受影响）。计划中的原生 `SwooleCoroutineTransport`（`ext-swoole` 可选实现，`stream()` 用协程 socket 逐行解析 chunked/SSE）留待有 Swoole 测试环境时再落地。若你在生产用 Hyperf，建议先按上面方式接入并观察流式行为。

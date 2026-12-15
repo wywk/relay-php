@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.3.0] - 2026-12-15
+
+### Added — MCP Phase 2（Streamable HTTP、动态工具刷新、resources / prompts）+ Agent 断点续跑 / 延迟审批 / 子 Agent
+
+**Agent 运行时**
+
+- 新增 `Relay\Agent\AgentRunCheckpoint`（可序列化运行快照：`messages`、`completedTurns`、`calls`/`results`、`callCounts`、累计 `usage`、`status`、`pendingCalls`、`pendingRepeated`；消息复用 `Message::toStorageArray()`）与 `Relay\Agent\CheckpointStore`（任意 `CacheStore`，键 `relay.agent.run.<runId>`，滑动 TTL；缺失返回 null，存在但损坏抛 `RelayException` 而不是伪装成「无运行」）。
+- `AgentRunner` 新增 `'checkpoints' => CheckpointStore` 选项与 `runResumable($runId, $prompt, $history = [])`、`resumeRun($runId, $approvals = [])`、`resumeRunStreamed($runId, $approvals = [], ?callable $onDelta = null)`：第一轮模型调用前与每轮完成后落检查点；provider 异常 / worker 重启后从断点继续、不重放已完成轮次；完成（`answer`）或护栏停止（`loop`/`max_turns`，`throw_on_stop` 抛异常前照旧落盘）后删除检查点；同一 runId 已存在检查点时 `runResumable` 抛错；`Session` 仅在最终完成时写回、暂停期间不写半截轨迹。
+- 延迟审批：`'defer_approvals' => true`（仅 resumable 方法可用，普通 `run()` 会报错提示）时模型请求工具后不执行，返回 `stopReason = 'awaiting_approval'` 与 `pendingToolCalls`；`resumeRun($runId, ['call_id' => true|''|null|false|'原因'])` 按 tool call id 应用决策——缺省一律拒绝，非空字符串作为拒绝原因；被批准工具在恢复时执行（仍走串行/并行、结果压缩与原序对齐）。`max_turns`、循环检测签名计数跨暂停累计（暂停轮计入 turns；`pendingRepeated` 在恢复执行完本轮工具后以 `loop` 停止）。`AgentResult` 新增 `pendingToolCalls`（构造尾参默认 `[]`，兼容旧调用）与 `awaitingApproval()`；`stopReason` 文档新增 `awaiting_approval`。
+- `AgentRunner` 每轮重新读取 `ToolRegistry::definitions()`（不再在循环外只读一次），并新增 `before_turn` 选项 `fn(int $turn, AgentRunner $runner): void`，方便在轮次间隙刷新动态工具（如 `McpToolBridge::syncIfDirty()`）。
+- 新增 `Relay\Agent\SubAgentTool`：将内层 `AgentRunner` 包成 `Tool`（默认参数 `prompt`）注册到 `AgentRunner` / `ToolRegistry`；返回内层最终 `answer`；内层非 answer 停止或异常抛错，由外层工具层转成错误回填；`max_depth`（默认 3）静态深度护栏防自递归；`on_result` 观察内层 `AgentResult`/usage（内层成本独立记账）。
+
+**MCP Phase 2**
+
+- 新增 `Relay\Mcp\HttpTransport implements McpTransport`（Streamable HTTP，基于 `Relay\Http\Transport`，默认 `CurlTransport`，可注入测试桩）：单端点 POST，`Accept: application/json, text/event-stream` 与 `MCP-Protocol-Version` 头；按 `Content-Type` 解析 JSON 或 SSE（多行 `data:` 帧、忽略注释/心跳，支持 JSON-RPC 批响应）；`initialize` 响应头捕获 `Mcp-Session-Id` 并在后续请求携带、`close()` 尽力 `DELETE`；通知 POST 接受 2xx/202；非 2xx / 非法 body 统一 `McpException`（HTTP 状态存 `rpcCode()`）；`timeout()` / `setTimeout()` 支持单次调用超时覆盖。新增 `McpClient::http($endpoint, $options)` 工厂（`headers` 静态鉴权、`timeout`、`protocol_version`、可注入 `transport`）。
+- `McpClient` 通知与进度：`onNotification(callable)`（handler 异常被吞）、`drainNotifications(?string $method = null)`、`pollNotifications(float $timeout = 0.0)`；等待响应时收到的无 id 消息不再丢弃而是缓冲并回调。`callTool($name, $arguments = [], $options = [])` 新增 `timeout`、`progress_token`、`on_progress`（未给 token 自动生成；匹配 `notifications/progress` 后回调并自动注销监听）。
+- `McpClient` 新增只读能力：`listResources()` / `readResource($uri)`（`McpResource`、`McpResourceContent`：`text` 或 base64 `blob`、`isText()`/`asString()`）、`listPrompts()` / `getPrompt($name, $arguments = [])`（`McpPrompt`、`McpPromptResult`、`McpPromptMessage`，`text()` 复用 `McpToolResult::flattenContent()` 展平规则）；均支持分页与既有超时/错误路径。
+- `McpToolBridge` 动态刷新：监听 `notifications/tools/list_changed` 置脏；`isDirty()`、`sync($target)` 差异同步（新增/更新/移除自己注册过的工具，不动用户手工注册工具，返回 `added/updated/removed`）、`syncIfDirty($target)`；`McpToolResult::flattenContent(array $blocks)` 公开为可复用静态方法。
+- `Relay\Integrations\Hyperf\RelayFactoryBridge` 在 `hyperf/guzzle` 可用时自动为未配置 `client` 的 provider 注入协程 Guzzle client（复用 `GuzzleTransport`，未安装则保持内建 cURL）；原生 `SwooleCoroutineTransport` 因本地无 `ext-swoole` 环境暂未实现，流式协程行为未验证，已如实写入 `docs/http-transport.md`。
+- 文档：新增 `docs/checkpointing.md`（检查点、恢复、延迟审批、子 Agent）；`docs/agent.md` 新增两节并更新相关文档；`docs/mcp.md` 新增 Phase 2 章节并重写「仍未实现的行为」；`docs/http-transport.md` 新增「Hyperf / Swoole 协程」；中英 README 特性条目 / 文档索引 / 示例表同步。
+- 示例：`examples/approval-flow.php`（暂停 → 批准/拒绝 → 恢复）、`examples/subagent.php`（子 Agent 委派）离线可跑；`examples/mcp-http` 由 `tests/fixtures/mcp-http-router.php` 覆盖。
+- 测试：新增 `tests/ResumableAgentTest.php` 12 个用例（检查点暂停与审批决策、缺省拒绝、provider 失败后续跑、缺失/重复 runId、跨暂停 `max_turns` 与循环检测、流式恢复、Session 仅完成落盘、CheckpointStore 校验与损坏、SubAgentTool 委派/错误回填/深度护栏/参数校验）与 `tests/McpPhase2Test.php` 6 个用例（真实本地 fixture HTTP server 上 JSON+SSE、session/protocol 头、通知捕获、progress 回调、JSON-RPC 错误、resources/prompts、错误状态与工厂；桥接差异同步；AgentRunner 每轮重读工具定义与 `before_turn`）。全量 **639 tests / 2099 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [2.2.0] - 2026-12-15
 
 ### Added — 上下文超长自动裁剪 + 对话级响应缓存

@@ -306,6 +306,43 @@ $session = new Session($store, 'chat:user-42', 86400, static function (array $me
 
 完整离线示例见 [examples/agent-session.php](../examples/agent-session.php)。
 
+### 断点续跑与延迟审批（v2.3.0）
+
+`Session` 只在整轮结束后落盘；要在长循环里抗崩溃 / 人工审批，使用 `CheckpointStore` + `runResumable()` / `resumeRun()`：
+
+```php
+use Relay\Agent\CheckpointStore;
+
+$agent = $ai->agent([
+    'checkpoints' => new CheckpointStore($cacheStore, 3600),
+    'defer_approvals' => true,          // 工具调用暂停，等待人工决策
+]);
+
+$paused = $agent->runResumable('run:order-1', '退款并删除订单');
+// $paused->stopReason === 'awaiting_approval'，$paused->pendingToolCalls 是待审批调用
+
+$done = $agent->resumeRun('run:order-1', [
+    'call_1' => true,                   // 允许
+    'call_2' => '风险太高，需复核',      // 拒绝（字符串作为原因）
+]);
+```
+
+- 检查点在第一轮模型调用前与每轮完成后保存；provider/worker 异常后 `resumeRun($runId)` 从断点继续，不重放已完成轮次；完成时删除检查点（并按需写回 `Session`）。
+- `stopReason` 新增 `awaiting_approval`；`AgentResult::$pendingToolCalls` 列出待审批调用；未给决策的调用默认拒绝；`max_turns` / 循环检测跨暂停累计。
+- 完整语义与边界见 [checkpointing.md](./checkpointing.md)。
+
+### 子 Agent 作为工具（v2.3.0）
+
+`SubAgentTool` 把内层 `AgentRunner` 包成 `Tool` 注册给外层，用于分工 / handoff：
+
+```php
+use Relay\Agent\SubAgentTool;
+
+(new SubAgentTool($researcher, 'research', '调研一个事实问题'))->register($planner);
+```
+
+内层返回最终 `answer` 作为工具结果；非 answer 停止或异常转成工具错误回填外层；带 `max_depth`（默认 3）递归保护；内层 usage 独立记账，可用 `on_result` 观察。见 [checkpointing.md](./checkpointing.md)。
+
 ## 手动 function calling vs AgentRunner
 
 | | 手动 `Relay::chat()` | `AgentRunner` |
@@ -334,4 +371,7 @@ $session = new Session($store, 'chat:user-42', 86400, static function (array $me
 - [可靠性](./reliability.md) — 每轮复用的重试 / 熔断 / 降级
 - [离线示例](../examples/agent.php) — 无需 API key 的完整循环演示
 - [离线示例（会话持久化）](../examples/agent-session.php) — `Session` 跨 run 续聊、工具消息还原、system 不重复
+- [断点续跑与延迟审批](./checkpointing.md) — `CheckpointStore`、`runResumable()` / `resumeRun()`、`defer_approvals`、`SubAgentTool`
+- [离线示例（延迟审批）](../examples/approval-flow.php) — 暂停 → 人工决策 → 恢复执行
+- [离线示例（子 Agent）](../examples/subagent.php) — 把内层 AgentRunner 包成工具交给外层
 - [MCP 客户端](./mcp.md) — 用 `McpToolBridge` 把 MCP server 的工具注册进 `AgentRunner`

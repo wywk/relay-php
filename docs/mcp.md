@@ -112,18 +112,76 @@ $tools = $bridge->tools();            // list<Relay\DTO\Tool>，不注册只拿�
 - **错误语义**：`isError: true` → handler 抛 `McpToolException` → `ToolRegistry` 捕获后把 `{"error":"Tool \"…\" failed: MCP tool \"…\" returned an error: …"}` 喂回模型，循环继续，模型可以改调用或放弃——与手写工具异常的回填行为完全一致。
 - **并行说明**：一轮里模型请求多个工具时，Agent 层仍会并行调度；但同一个 `McpClient` 的 stdio 请求是同步一问一答，所以这些调用会被客户端串行化。需要真并行时，给不同 worker/任务各自建一个 client，或等后续异步传输。
 
+## 3·五、Phase 2：HTTP 传输、通知工具刷新、resources / prompts（v2.3.0）
+
+### Streamable HTTP 传输（`HttpTransport`）
+
+```php
+use Relay\Mcp\McpClient;
+
+$client = McpClient::http('https://mcp.example.com/mcp', [
+    'headers' => ['Authorization' => 'Bearer YOUR_TOKEN'],  // 静态鉴权头
+    'timeout' => 30.0,
+    // 'transport' => $customRelayHttpTransport,            // 可注入 Relay\Http\Transport
+]);
+```
+
+- 复用 `Relay\Http\Transport`（默认 `CurlTransport`，零新增依赖，可注入测试桩）；单端点 POST；请求头 `Accept: application/json, text/event-stream`、`MCP-Protocol-Version`，`initialize` 响应头里的 `Mcp-Session-Id` 会自动回传到后续请求，`close()` 时尽力 `DELETE` 结束会话。
+- 响应按 `Content-Type` 解析：`application/json` 直接解码；`text/event-stream` 解析 `data:` 多行帧（忽略注释/心跳），一帧里夹带的响应与通知都会排队；JSON-RPC 批响应也支持。
+- 客户端通知（无 id，如 `notifications/initialized`）POST 后接受 2xx/202；非 2xx 响应与非法 body 统一抛 `McpException`（带 HTTP 状态码，存于 `rpcCode()` 与消息中）。
+- 同步语义与 stdio 相同：`send()` 完成 HTTP 交换并把消息放入队列，`receive()` 依次取出；单次 `callTool` 的 `timeout` 选项会同时作用于 HTTP 传输超时（若传输提供 `setTimeout()/timeout()`）。
+
+### 通知订阅与工具动态刷新
+
+- `McpClient::onNotification(callable $handler)`：订阅所有无 id 通知（`notifications/progress`、`notifications/tools/list_changed`、日志等）；handler 抛错会被吞掉，不影响协议循环。
+- `drainNotifications(?string $method = null): array`：取出并清空已缓冲通知（可按方法过滤）；`pollNotifications(float $timeout = 0.0)` 可在不发请求时读取传输层待处理消息（适合 HTTP 响应后残留的通知或 stdio 主动推送）。
+- `McpToolBridge::sync($target)`：重新拉取 `tools/list` 并做差异同步——新增/覆盖变更工具、移除自己注册过但已消失（或被 `only/exclude` 过滤掉）的工具，**不动用户手工注册的工具**；返回 `['added'=>..,'updated'=>..,'removed'=>..]`。`isDirty()` 在收到 `notifications/tools/list_changed` 后为 true，`syncIfDirty($target)` 仅脏时同步。
+- `AgentRunner` 现在**每轮重新读取** `ToolRegistry::definitions()`，并新增 `before_turn` 钩子，把动态刷新接进循环只需：
+
+```php
+$bridge = new McpToolBridge($mcp);
+$agent = $ai->agent([
+    'before_turn' => static function (int $turn) use ($bridge, &$agent): void {
+        $bridge->syncIfDirty($agent);
+    },
+]);
+$bridge->register($agent);
+```
+
+### resources / prompts（只读）
+
+- `listResources(): list<McpResource>`（`uri / name / description / mimeType`，自动分页）；`readResource(string $uri): list<McpResourceContent>`（`text` 或 base64 `blob`，`isText()` / `asString()`）。
+- `listPrompts(): list<McpPrompt>`（`name / description / arguments[]`，自动分页）；`getPrompt(string $name, array $arguments = []): McpPromptResult`（`description`、`messages: list<McpPromptMessage>`，`message->text()` 复用 content block 展平规则，`prompt->text()` 输出 `role: text` 行）。
+- 未按 capability 预检查：server 不支持对应方法时会原样抛出 JSON-RPC 错误（通常 `-32601`）。
+
+### `callTool` 选项
+
+```php
+$result = $client->callTool('long_task', ['x' => 1], [
+    'timeout' => 120.0,                          // 本次调用单独的超时（秒）
+    'progress_token' => 'my-token',              // 写入 params._meta.progressToken
+    'on_progress' => function (array $params): void {
+        // $params: progress / total / message ...
+    },
+]);
+```
+
+- 未显式传 `progress_token` 但传了 `on_progress` 时自动生成 token；只回调匹配该 token 的 `notifications/progress`；请求结束自动注销回调。
+- 取消（`notifications/cancelled`）未实现；长任务如需中断请用较短 `timeout`。
+
 ## 4. 安全与边界
 
 - **MCP server 就是可执行代码**：`McpClient::stdio()` 会以当前进程权限启动你给的命令，只连你信任的 server；不要让模型或用户输入决定命令本身。
 - 命令不走 shell，但 server 进程会继承当前环境变量（`env` 是在其上合并）。
 - 不要跨请求长期复用同一个 client 实例于并发场景：stdio 是单连接、单请求-响应；在 PHP-FPM 里按需创建、用完 `close()` 即可（构造本身零 IO）。
 
-### Phase 1 明确不做的事
+### 仍未实现的行为（截至 v2.3.0）
 
-- 传输：只有 stdio；Streamable HTTP / SSE 传输留待后续（`McpTransport` 接口已经为此预留）。
-- 能力：只做 `tools/list` 与 `tools/call`；`resources`、`prompts`、`roots`、`sampling`、`elicitation` 均未实现，server 发起的请求一律回 `-32601`。
-- 通知订阅（如 `notifications/tools/list_changed`）、取消（`notifications/cancelled`）、进度通知、自动重连均未实现；`tools/list` 每次调用实时获取。
+- **HTTP 长连接 GET SSE 后台流 / 自动重连**：`HttpTransport` 只在请求-响应周期内捕获 SSE 帧里的通知；server 只能通过独立 GET 流推送的通知不会被实时读取。静态鉴权头已支持，OAuth 动态授权流程未实现。
+- **取消**：`notifications/cancelled` 未实现；仅支持 `callTool` 的 `timeout`。
+- **其他能力**：`roots`、`sampling`、`elicitation` 等 server 发起的请求仍统一回 JSON-RPC `-32601`。
 - 工具重名：清洗/加前缀后若仍重名，后注册的覆盖先注册的（与 `ToolRegistry` 语义一致）。
+- `McpClient` 仍是同步一问一答：同一 client 的并发调用会串行化（stdio 与当前 HTTP 传输均如此）。
 
 ## 真实 server 冒烟验证
 

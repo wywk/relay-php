@@ -25,17 +25,21 @@ final class AgentResult
     /** @var list<string> tool results, positionally aligned with $toolCalls */
     public array $toolResults;
 
-    /** @var string 'answer' | 'loop' | 'max_turns' */
+    /** @var string 'answer' | 'loop' | 'max_turns' | 'awaiting_approval' */
     public string $stopReason;
 
     /** @var array{prompt_tokens: int, completion_tokens: int, total_tokens: int} */
     public array $usage;
+
+    /** @var list<ToolCall> tool calls waiting for approval (only when stopReason === 'awaiting_approval') */
+    public array $pendingToolCalls;
 
     /**
      * @param list<Message>    $messages
      * @param list<ToolCall>   $toolCalls
      * @param list<string>     $toolResults
      * @param array{prompt_tokens: int, completion_tokens: int, total_tokens: int} $usage
+     * @param list<ToolCall>   $pendingToolCalls
      */
     public function __construct(
         string $answer,
@@ -44,7 +48,8 @@ final class AgentResult
         array $toolCalls,
         array $toolResults,
         string $stopReason = 'answer',
-        array $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0]
+        array $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
+        array $pendingToolCalls = []
     ) {
         $this->answer = $answer;
         $this->messages = $messages;
@@ -53,6 +58,12 @@ final class AgentResult
         $this->toolResults = $toolResults;
         $this->stopReason = $stopReason;
         $this->usage = $usage;
+        $this->pendingToolCalls = array_values($pendingToolCalls);
+    }
+
+    public function awaitingApproval(): bool
+    {
+        return $this->stopReason === 'awaiting_approval';
     }
 
     public function reachedAnswer(): bool

@@ -59,6 +59,12 @@ final class McpClient
 
     private bool $includeIcons;
 
+    /** @var list<array<string, mixed>> buffered server notifications not yet drained */
+    private array $notifications = [];
+
+    /** @var list<callable> fn(array $notification): void */
+    private array $notificationHandlers = [];
+
     /**
      * @param array<string, mixed> $options client_name, client_version,
      *        protocol_version, timeout (seconds, default 30),
@@ -118,6 +124,36 @@ final class McpClient
         }
 
         return new self(new StdioTransport($argv, $cwd, $env), $options);
+    }
+
+    /**
+     * Build a client that talks MCP Streamable HTTP to a single endpoint.
+     *
+     * Options: endpoint headers (array<string,string>, e.g. Authorization:
+     * Bearer ...), timeout (seconds), protocol_version, transport
+     * (?Relay\Http\Transport to override the default CurlTransport), plus the
+     * regular client options (client_name, client_version, include_icons).
+     *
+     * @param array<string, mixed> $options
+     */
+    public static function http(string $endpoint, array $options = []): self
+    {
+        $timeout = isset($options['timeout']) && is_numeric($options['timeout'])
+            ? max(0.01, (float) $options['timeout'])
+            : 30.0;
+        $protocolVersion = isset($options['protocol_version']) && is_string($options['protocol_version'])
+            && $options['protocol_version'] !== ''
+            ? $options['protocol_version']
+            : self::DEFAULT_PROTOCOL_VERSION;
+
+        $transport = new HttpTransport($endpoint, [
+            'headers' => isset($options['headers']) && is_array($options['headers']) ? $options['headers'] : [],
+            'timeout' => $timeout,
+            'protocol_version' => $protocolVersion,
+            'transport' => $options['transport'] ?? null,
+        ]);
+
+        return new self($transport, $options);
     }
 
     /**
@@ -202,22 +238,180 @@ final class McpClient
      * failures throw McpException; a tool-level failure is reported through
      * McpToolResult::$isError instead (callers decide whether that is fatal).
      *
+     * Options:
+     *  - timeout (float): per-call timeout override in seconds
+     *  - progress_token (string|int): MCP progressToken sent in _meta
+     *  - on_progress (callable): fn(array $progressParams): void, invoked for
+     *    matching notifications/progress frames while waiting for the result
+     *
      * @param array<string, mixed> $arguments
+     * @param array<string, mixed> $options
      */
-    public function callTool(string $name, array $arguments = []): McpToolResult
+    public function callTool(string $name, array $arguments = [], array $options = []): McpToolResult
     {
         if (trim($name) === '') {
             throw new McpException('MCP tool name must not be empty.');
         }
 
-        // `arguments` must be a JSON object; an empty PHP array encodes as []
-        // unless we hand json_encode an object.
-        $result = $this->request('tools/call', [
+        $params = [
             'name' => $name,
             'arguments' => $arguments === [] ? new \stdClass() : $arguments,
-        ]);
+        ];
+
+        $onProgress = isset($options['on_progress']) && is_callable($options['on_progress'])
+            ? $options['on_progress']
+            : null;
+        $hasToken = isset($options['progress_token']) && (is_string($options['progress_token']) || is_int($options['progress_token']));
+        $token = $hasToken
+            ? $options['progress_token']
+            : ($onProgress !== null ? 'relay-'.bin2hex(random_bytes(8)) : null);
+
+        if ($token !== null) {
+            $meta = ['progressToken' => $token];
+            $params['_meta'] = $meta;
+        }
+
+        $timeout = isset($options['timeout']) && is_numeric($options['timeout'])
+            ? max(0.01, (float) $options['timeout'])
+            : null;
+
+        $handler = null;
+        $finished = false;
+        if ($onProgress !== null) {
+            $handler = static function (array $notification) use (&$finished, $token, $onProgress): void {
+                if ($finished || ($notification['method'] ?? '') !== 'notifications/progress') {
+                    return;
+                }
+                $progress = $notification['params'] ?? null;
+                if (! is_array($progress)) {
+                    return;
+                }
+                if (isset($progress['progressToken']) && (string) $progress['progressToken'] !== (string) $token) {
+                    return;
+                }
+                $onProgress($progress);
+            };
+            $this->notificationHandlers[] = $handler;
+        }
+
+        try {
+            // `arguments` must be a JSON object; an empty PHP array encodes as []
+            // unless we hand json_encode an object.
+            $result = $this->request('tools/call', $params, $timeout);
+        } finally {
+            $finished = true;
+            if ($handler !== null) {
+                $this->removeNotificationHandler($handler);
+            }
+        }
 
         return McpToolResult::fromArray($result);
+    }
+
+    /**
+     * Fetch the server's resource list (all pages).
+     *
+     * @return list<McpResource>
+     */
+    public function listResources(): array
+    {
+        $resources = [];
+        $cursor = null;
+        $seen = [];
+
+        for ($page = 0; $page < 100; $page++) {
+            $result = $this->request('resources/list', $cursor === null ? [] : ['cursor' => $cursor]);
+            $entries = isset($result['resources']) && is_array($result['resources']) ? $result['resources'] : [];
+            foreach ($entries as $entry) {
+                if (is_array($entry)) {
+                    $resources[] = McpResource::fromArray($entry);
+                }
+            }
+            $next = isset($result['nextCursor']) && is_string($result['nextCursor']) && $result['nextCursor'] !== ''
+                ? $result['nextCursor']
+                : null;
+            if ($next === null || isset($seen[$next])) {
+                break;
+            }
+            $seen[$next] = true;
+            $cursor = $next;
+        }
+
+        return $resources;
+    }
+
+    /**
+     * Read one resource by URI (`resources/read`). Returns every content
+     * entry the server sent (text and/or base64 blob).
+     *
+     * @return list<McpResourceContent>
+     */
+    public function readResource(string $uri): array
+    {
+        if (trim($uri) === '') {
+            throw new McpException('MCP resource uri must not be empty.');
+        }
+        $result = $this->request('resources/read', ['uri' => $uri]);
+        $contents = isset($result['contents']) && is_array($result['contents']) ? $result['contents'] : [];
+
+        $out = [];
+        foreach ($contents as $entry) {
+            if (is_array($entry)) {
+                $out[] = McpResourceContent::fromArray($entry);
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * Fetch the server's prompt templates (all pages).
+     *
+     * @return list<McpPrompt>
+     */
+    public function listPrompts(): array
+    {
+        $prompts = [];
+        $cursor = null;
+        $seen = [];
+
+        for ($page = 0; $page < 100; $page++) {
+            $result = $this->request('prompts/list', $cursor === null ? [] : ['cursor' => $cursor]);
+            $entries = isset($result['prompts']) && is_array($result['prompts']) ? $result['prompts'] : [];
+            foreach ($entries as $entry) {
+                if (is_array($entry)) {
+                    $prompts[] = McpPrompt::fromArray($entry);
+                }
+            }
+            $next = isset($result['nextCursor']) && is_string($result['nextCursor']) && $result['nextCursor'] !== ''
+                ? $result['nextCursor']
+                : null;
+            if ($next === null || isset($seen[$next])) {
+                break;
+            }
+            $seen[$next] = true;
+            $cursor = $next;
+        }
+
+        return $prompts;
+    }
+
+    /**
+     * Render a prompt template (`prompts/get`).
+     *
+     * @param array<string, string> $arguments
+     */
+    public function getPrompt(string $name, array $arguments = []): McpPromptResult
+    {
+        if (trim($name) === '') {
+            throw new McpException('MCP prompt name must not be empty.');
+        }
+        $params = ['name' => $name];
+        if ($arguments !== []) {
+            $params['arguments'] = $arguments;
+        }
+
+        return McpPromptResult::fromArray($this->request('prompts/get', $params));
     }
 
     /**
@@ -271,6 +465,88 @@ final class McpClient
         $this->transport->close();
     }
 
+    /**
+     * Subscribe to server notifications (JSON-RPC messages without an id):
+     * progress, logging, `notifications/tools/list_changed`, etc.
+     *
+     * Handlers receive the decoded notification array; exceptions thrown by a
+     * handler are swallowed so observability never breaks the protocol loop.
+     * Notifications are also buffered for drainNotifications().
+     */
+    public function onNotification(callable $handler): self
+    {
+        $this->notificationHandlers[] = $handler;
+
+        return $this;
+    }
+
+    /**
+     * Return buffered notifications captured so far (optionally filtered by
+     * method) and remove them from the buffer.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function drainNotifications(?string $method = null): array
+    {
+        if ($method === null) {
+            $all = $this->notifications;
+            $this->notifications = [];
+
+            return $all;
+        }
+
+        $matched = [];
+        $rest = [];
+        foreach ($this->notifications as $notification) {
+            if (($notification['method'] ?? '') === $method) {
+                $matched[] = $notification;
+            } else {
+                $rest[] = $notification;
+            }
+        }
+        $this->notifications = $rest;
+
+        return $matched;
+    }
+
+    /**
+     * Read pending messages from the transport without sending a request.
+     * Useful for HTTP transports (drain notifications queued after a response)
+     * or stdio servers that push notifications between calls.
+     *
+     * @return list<array<string, mixed>> notifications captured during the poll
+     */
+    public function pollNotifications(float $timeoutSeconds = 0.0): array
+    {
+        if ($this->closed) {
+            return [];
+        }
+
+        $deadline = microtime(true) + max(0.0, $timeoutSeconds);
+        $found = [];
+
+        while (true) {
+            $remaining = $deadline - microtime(true);
+            try {
+                $message = $this->transport->receive(max(0.001, $remaining));
+            } catch (\Throwable $e) {
+                break;
+            }
+            if ($message === null) {
+                break;
+            }
+            if (! array_key_exists('id', $message) || $message['id'] === null) {
+                $this->recordNotification($message);
+                $found[] = $message;
+            }
+            if (microtime(true) >= $deadline) {
+                break;
+            }
+        }
+
+        return $found;
+    }
+
     public function __destruct()
     {
         try {
@@ -284,91 +560,118 @@ final class McpClient
      * @param array<string, mixed> $params
      * @return array<string, mixed>
      */
-    private function request(string $method, array $params = []): array
+    private function request(string $method, array $params = [], ?float $timeout = null): array
     {
         $this->assertOpen();
         if (! $this->initialized && $method !== 'initialize') {
             $this->initialize();
         }
 
-        return $this->sendRequest($method, $params);
+        return $this->sendRequest($method, $params, $timeout);
     }
 
     /**
      * @param array<string, mixed> $params
      * @return array<string, mixed>
      */
-    private function sendRequest(string $method, array $params = []): array
+    private function sendRequest(string $method, array $params = [], ?float $timeout = null): array
     {
-        $id = ++$this->nextId;
-        $payload = [
-            'jsonrpc' => '2.0',
-            'id' => $id,
-            'method' => $method,
-        ];
-        if ($params !== []) {
-            $payload['params'] = $params;
+        $effectiveTimeout = $timeout !== null && $timeout > 0 ? $timeout : $this->timeout;
+
+        $restoreTransportTimeout = null;
+        if ($timeout !== null && method_exists($this->transport, 'setTimeout') && method_exists($this->transport, 'timeout')) {
+            try {
+                $current = $this->transport->timeout();
+                if (is_numeric($current)) {
+                    $restoreTransportTimeout = (float) $current;
+                    $this->transport->setTimeout($effectiveTimeout);
+                }
+            } catch (\Throwable $e) {
+                $restoreTransportTimeout = null;
+            }
         }
 
-        $this->transport->send($payload);
-
-        $deadline = microtime(true) + $this->timeout;
-        while (true) {
-            $remaining = $deadline - microtime(true);
-            if ($remaining <= 0) {
-                throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $this->timeout));
+        try {
+            $id = ++$this->nextId;
+            $payload = [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'method' => $method,
+            ];
+            if ($params !== []) {
+                $payload['params'] = $params;
             }
 
-            $message = $this->transport->receive($remaining);
-            if ($message === null) {
-                throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $this->timeout));
+            $this->transport->send($payload);
+
+            $deadline = microtime(true) + $effectiveTimeout;
+            while (true) {
+                $remaining = $deadline - microtime(true);
+                if ($remaining <= 0) {
+                    throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $effectiveTimeout));
+                }
+
+                $message = $this->transport->receive($remaining);
+                if ($message === null) {
+                    throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $effectiveTimeout));
+                }
+
+                // Notifications (no id) are not responses to us: record them,
+                // notify subscribers and keep waiting for our own response.
+                if (! array_key_exists('id', $message) || $message['id'] === null) {
+                    $this->recordNotification($message);
+                    continue;
+                }
+
+                // A server-initiated request (sampling, roots, ...) has both id and
+                // method. Phase 1/2 implement none of them; answer so the server
+                // does not wait forever, then keep waiting for our own response.
+                if (isset($message['method']) && is_string($message['method'])) {
+                    $this->transport->send([
+                        'jsonrpc' => '2.0',
+                        'id' => $message['id'],
+                        'error' => [
+                            'code' => -32601,
+                            'message' => 'Method not supported by '.$this->clientName.': '.$message['method'],
+                        ],
+                    ]);
+                    continue;
+                }
+
+                if ((string) $message['id'] !== (string) $id) {
+                    continue;
+                }
+
+                if (isset($message['error']) && is_array($message['error'])) {
+                    $error = $message['error'];
+                    $code = isset($error['code']) && is_numeric($error['code']) ? (int) $error['code'] : null;
+                    $text = isset($error['message']) && is_string($error['message']) ? $error['message'] : 'unknown error';
+                    $data = $error['data'] ?? null;
+
+                    throw new McpException(
+                        sprintf(
+                            'MCP request "%s" failed%s: %s',
+                            $method,
+                            $code === null ? '' : ' ('.$code.')',
+                            $text
+                        ),
+                        $code,
+                        $data
+                    );
+                }
+
+                $result = $message['result'] ?? null;
+
+                return is_array($result) ? $result : [];
             }
-
-            // Notifications (no id) are not responses to us; skip them.
-            if (! array_key_exists('id', $message) || $message['id'] === null) {
-                continue;
+        } finally {
+            if ($restoreTransportTimeout !== null) {
+                try {
+                    $this->transport->setTimeout($restoreTransportTimeout);
+                } catch (\Throwable $e) {
+                    // ignore restore failures
+                }
             }
-
-            // A server-initiated request (sampling, roots, ...) has both id and
-            // method. Phase 1 implements none of them; answer so the server
-            // does not wait forever, then keep waiting for our own response.
-            if (isset($message['method']) && is_string($message['method'])) {
-                $this->transport->send([
-                    'jsonrpc' => '2.0',
-                    'id' => $message['id'],
-                    'error' => [
-                        'code' => -32601,
-                        'message' => 'Method not supported by '.$this->clientName.': '.$message['method'],
-                    ],
-                ]);
-                continue;
-            }
-
-            if ((string) $message['id'] !== (string) $id) {
-                continue;
-            }
-
-            if (isset($message['error']) && is_array($message['error'])) {
-                $error = $message['error'];
-                $code = isset($error['code']) && is_numeric($error['code']) ? (int) $error['code'] : null;
-                $text = isset($error['message']) && is_string($error['message']) ? $error['message'] : 'unknown error';
-                $data = $error['data'] ?? null;
-
-                throw new McpException(
-                    sprintf(
-                        'MCP request "%s" failed%s: %s',
-                        $method,
-                        $code === null ? '' : ' ('.$code.')',
-                        $text
-                    ),
-                    $code,
-                    $data
-                );
-            }
-
-            $result = $message['result'] ?? null;
-
-            return is_array($result) ? $result : [];
         }
     }
 
@@ -402,6 +705,34 @@ final class McpClient
         }
 
         return $result;
+    }
+
+    /**
+     * @param array<string, mixed> $notification
+     */
+    private function recordNotification(array $notification): void
+    {
+        $this->notifications[] = $notification;
+        if (count($this->notifications) > 1000) {
+            array_shift($this->notifications);
+        }
+        foreach ($this->notificationHandlers as $handler) {
+            try {
+                $handler($notification);
+            } catch (\Throwable $e) {
+                // A broken listener must not break the protocol loop.
+            }
+        }
+    }
+
+    private function removeNotificationHandler(callable $handler): void
+    {
+        foreach ($this->notificationHandlers as $index => $existing) {
+            if ($existing === $handler) {
+                unset($this->notificationHandlers[$index]);
+            }
+        }
+        $this->notificationHandlers = array_values($this->notificationHandlers);
     }
 
     private function assertOpen(): void

@@ -1,0 +1,194 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Relay\Agent;
+
+use Relay\DTO\Message;
+use Relay\DTO\ToolCall;
+use Relay\Exceptions\RelayException;
+
+/**
+ * Serializable snapshot of an in-flight agent run, stored by CheckpointStore.
+ *
+ * Holds everything needed to resume a run without re-running completed model
+ * calls: the conversation messages (including the assistant's tool-call intent
+ * for the current turn), the accumulated tool calls/results, the loop-detection
+ * signature counts, cumulative usage and — when paused — the tool calls waiting
+ * for human approval.
+ */
+final class AgentRunCheckpoint
+{
+    public const STATUS_RUNNING = 'running';
+
+    public const STATUS_AWAITING_APPROVAL = 'awaiting_approval';
+
+    /** @var list<Message> */
+    public array $messages;
+
+    /** @var int number of model calls already completed */
+    public int $completedTurns;
+
+    /** @var list<ToolCall> every tool call already accounted for */
+    public array $calls;
+
+    /** @var list<string> tool results, positionally aligned with $calls */
+    public array $results;
+
+    /** @var array<string, int> loop-detection signature => count */
+    public array $callCounts;
+
+    /** @var array{prompt_tokens: int, completion_tokens: int, total_tokens: int} */
+    public array $usage;
+
+    /** @var string self::STATUS_RUNNING | self::STATUS_AWAITING_APPROVAL */
+    public string $status;
+
+    /** @var list<ToolCall> tool calls waiting for approval (only when awaiting) */
+    public array $pendingCalls;
+
+    /** @var bool whether loop detection already tripped on the pending turn */
+    public bool $pendingRepeated;
+
+    /**
+     * @param list<Message>        $messages
+     * @param list<ToolCall>       $calls
+     * @param list<string>         $results
+     * @param array<string, int>   $callCounts
+     * @param array{prompt_tokens: int, completion_tokens: int, total_tokens: int} $usage
+     * @param list<ToolCall>       $pendingCalls
+     */
+    public function __construct(
+        array $messages = [],
+        int $completedTurns = 0,
+        array $calls = [],
+        array $results = [],
+        array $callCounts = [],
+        array $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
+        string $status = self::STATUS_RUNNING,
+        array $pendingCalls = [],
+        bool $pendingRepeated = false
+    ) {
+        $this->messages = array_values($messages);
+        $this->completedTurns = max(0, $completedTurns);
+        $this->calls = array_values($calls);
+        $this->results = array_values($results);
+        $this->callCounts = $callCounts;
+        $this->usage = $usage;
+        $this->status = $status;
+        $this->pendingCalls = array_values($pendingCalls);
+        $this->pendingRepeated = $pendingRepeated;
+    }
+
+    public function isAwaitingApproval(): bool
+    {
+        return $this->status === self::STATUS_AWAITING_APPROVAL;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        return [
+            'schema_version' => 1,
+            'status' => $this->status,
+            'completed_turns' => $this->completedTurns,
+            'messages' => array_map(static function (Message $message): array {
+                return $message->toStorageArray();
+            }, $this->messages),
+            'calls' => self::encodeCalls($this->calls),
+            'results' => $this->results,
+            'call_counts' => $this->callCounts,
+            'usage' => $this->usage,
+            'pending_calls' => self::encodeCalls($this->pendingCalls),
+            'pending_repeated' => $this->pendingRepeated,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public static function fromArray(array $data): self
+    {
+        if (! isset($data['messages']) || ! is_array($data['messages'])) {
+            throw new RelayException('Agent checkpoint is missing "messages".');
+        }
+
+        $messages = [];
+        foreach ($data['messages'] as $entry) {
+            if (! is_array($entry)) {
+                throw new RelayException('Agent checkpoint contains a malformed message.');
+            }
+            $messages[] = Message::fromStorageArray($entry);
+        }
+
+        $status = isset($data['status']) && is_string($data['status'])
+            ? $data['status']
+            : self::STATUS_RUNNING;
+        if ($status !== self::STATUS_RUNNING && $status !== self::STATUS_AWAITING_APPROVAL) {
+            throw new RelayException('Agent checkpoint has an unknown status: '.$status);
+        }
+
+        $usage = isset($data['usage']) && is_array($data['usage']) ? $data['usage'] : [];
+        $usage = [
+            'prompt_tokens' => (int) ($usage['prompt_tokens'] ?? 0),
+            'completion_tokens' => (int) ($usage['completion_tokens'] ?? 0),
+            'total_tokens' => (int) ($usage['total_tokens'] ?? 0),
+        ];
+
+        $callCounts = [];
+        if (isset($data['call_counts']) && is_array($data['call_counts'])) {
+            foreach ($data['call_counts'] as $signature => $count) {
+                $callCounts[(string) $signature] = (int) $count;
+            }
+        }
+
+        return new self(
+            $messages,
+            isset($data['completed_turns']) ? (int) $data['completed_turns'] : 0,
+            self::decodeCalls(isset($data['calls']) && is_array($data['calls']) ? $data['calls'] : []),
+            isset($data['results']) && is_array($data['results']) ? array_map('strval', $data['results']) : [],
+            $callCounts,
+            $usage,
+            $status,
+            self::decodeCalls(isset($data['pending_calls']) && is_array($data['pending_calls']) ? $data['pending_calls'] : []),
+            (bool) ($data['pending_repeated'] ?? false)
+        );
+    }
+
+    /**
+     * @param list<ToolCall> $calls
+     * @return list<array{id: string, name: string, arguments: string}>
+     */
+    private static function encodeCalls(array $calls): array
+    {
+        $encoded = [];
+        foreach ($calls as $call) {
+            $encoded[] = ['id' => $call->id, 'name' => $call->name, 'arguments' => $call->arguments];
+        }
+
+        return $encoded;
+    }
+
+    /**
+     * @param array<int, mixed> $calls
+     * @return list<ToolCall>
+     */
+    private static function decodeCalls(array $calls): array
+    {
+        $decoded = [];
+        foreach ($calls as $call) {
+            if (! is_array($call)) {
+                throw new RelayException('Agent checkpoint contains a malformed tool call.');
+            }
+            $decoded[] = new ToolCall(
+                (string) ($call['id'] ?? ''),
+                (string) ($call['name'] ?? ''),
+                (string) ($call['arguments'] ?? '')
+            );
+        }
+
+        return $decoded;
+    }
+}
