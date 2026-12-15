@@ -61,6 +61,7 @@ McpClient                                                MCP server (stdio)
 
 - **懒握手**：构造 `McpClient` 只保存配置，不启动进程、不发 IO；第一次 `listTools()` / `callTool()` / `initialize()` 才做 `initialize` → `notifications/initialized`。`initialize()` 可重复调用，返回缓存结果。
 - **协议版本**：默认请求 `2025-06-18`（可用 `protocol_version` 改）；server 协商回来的版本通过 `protocolVersion()` 读取。
+- **serverInfo 图标默认去掉**：`serverInfo.icons` 是纯展示字段（SVG/PNG 的 base64 data URI，例如 server-everything 2.4.1 会带两个 SVG），Relay 不渲染它们，因此默认从 `initialize()` 返回值与 `serverInfo()` 里移除 `serverInfo.icons`；需要原样透传时构造传 `['include_icons' => true]`。
 - **分页**：`listTools()` 自动跟随 `nextCursor` 取完全部页（最多 100 页，并对重复 cursor 做了防环）。
 - **通知与服务端请求**：等待响应期间收到无 `id` 通知直接跳过；收到 server 发起的请求（如 `sampling/createMessage`）会回复 JSON-RPC 错误 `-32601`，不会让对方一直等。
 - **超时**：`timeout` 是**单个请求**的总时限，覆盖发送后等待响应的全过程；超时抛 `McpException`（消息含 `timed out`）。

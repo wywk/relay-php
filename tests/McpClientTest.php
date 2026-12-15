@@ -85,6 +85,63 @@ final class McpClientTest extends TestCase
         self::assertCount(2, $transport->sent, 'initialize() must not send a second handshake');
     }
 
+    public function testServerIconsAreStrippedFromInitializeResultByDefault(): void
+    {
+        $icons = [
+            ['src' => 'data:image/svg+xml;base64,AAAA', 'mimeType' => 'image/svg+xml', 'theme' => 'light'],
+            ['src' => 'data:image/svg+xml;base64,BBBB', 'mimeType' => 'image/svg+xml', 'theme' => 'dark'],
+        ];
+        $transport = new FakeMcpTransport([
+            [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'result' => [
+                    'protocolVersion' => '2025-06-18',
+                    'capabilities' => ['tools' => []],
+                    'serverInfo' => [
+                        'name' => 'demo',
+                        'title' => 'Demo Server',
+                        'version' => '1.2.3',
+                        'icons' => $icons,
+                    ],
+                ],
+            ],
+        ]);
+        $client = new McpClient($transport);
+
+        $result = $client->initialize();
+
+        self::assertArrayNotHasKey('icons', $result['serverInfo']);
+        self::assertSame('demo', $result['serverInfo']['name']);
+        self::assertSame('Demo Server', $result['serverInfo']['title']);
+        self::assertSame('1.2.3', $result['serverInfo']['version']);
+        self::assertArrayNotHasKey('icons', $client->serverInfo());
+    }
+
+    public function testServerIconsAreKeptWhenIncludeIconsIsEnabled(): void
+    {
+        $icons = [
+            ['src' => 'data:image/svg+xml;base64,AAAA', 'mimeType' => 'image/svg+xml'],
+        ];
+        $transport = new FakeMcpTransport([
+            [
+                'jsonrpc' => '2.0',
+                'id' => 1,
+                'result' => [
+                    'protocolVersion' => '2025-06-18',
+                    'capabilities' => ['tools' => []],
+                    'serverInfo' => ['name' => 'demo', 'version' => '1.0', 'icons' => $icons],
+                ],
+            ],
+        ]);
+        $client = new McpClient($transport, ['include_icons' => true]);
+
+        $result = $client->initialize();
+
+        self::assertSame($icons, $result['serverInfo']['icons']);
+        self::assertSame($icons, $client->serverInfo()['icons']);
+    }
+
     public function testListToolsPaginatesAndAppliesDefaults(): void
     {
         $transport = new FakeMcpTransport([

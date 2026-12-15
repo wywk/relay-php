@@ -57,13 +57,20 @@ final class McpClient
 
     private ?string $negotiatedVersion = null;
 
+    private bool $includeIcons;
+
     /**
      * @param array<string, mixed> $options client_name, client_version,
-     *        protocol_version, timeout (seconds, default 30)
+     *        protocol_version, timeout (seconds, default 30),
+     *        include_icons (default false: drop the presentational
+     *        serverInfo.icons array, which can be hundreds of KB of base64
+     *        SVG/PNG data URIs on servers like server-everything; pass true
+     *        to keep the initialize result verbatim)
      */
     public function __construct(McpTransport $transport, array $options = [])
     {
         $this->transport = $transport;
+        $this->includeIcons = (bool) ($options['include_icons'] ?? false);
         $this->timeout = isset($options['timeout']) && is_numeric($options['timeout'])
             ? max(0.01, (float) $options['timeout'])
             : 30.0;
@@ -117,6 +124,10 @@ final class McpClient
      * Perform the MCP handshake: `initialize`, then the `notifications/initialized`
      * notification. Idempotent — subsequent calls return the cached result.
      *
+     * `serverInfo.icons` is stripped unless the client was built with
+     * `include_icons => true`: icons are presentational data URIs that Relay
+     * never renders and that can bloat the payload to hundreds of KB.
+     *
      * @return array<string, mixed> the initialize result (capabilities, serverInfo, ...)
      */
     public function initialize(): array
@@ -136,6 +147,10 @@ final class McpClient
                 'version' => $this->clientVersion,
             ],
         ]);
+
+        if (! $this->includeIcons) {
+            $result = self::stripServerIcons($result);
+        }
 
         $this->initializeResult = $result;
         $this->negotiatedVersion = isset($result['protocolVersion']) && is_string($result['protocolVersion'])
@@ -370,6 +385,23 @@ final class McpClient
             $payload['params'] = $params;
         }
         $this->transport->send($payload);
+    }
+
+    /**
+     * Drop the optional serverInfo.icons array from an initialize result.
+     * Icons are presentational (base64 SVG/PNG data URIs); Relay never renders
+     * them, and real servers such as server-everything ship two large ones.
+     *
+     * @param array<string, mixed> $result
+     * @return array<string, mixed>
+     */
+    private static function stripServerIcons(array $result): array
+    {
+        if (isset($result['serverInfo']) && is_array($result['serverInfo'])) {
+            unset($result['serverInfo']['icons']);
+        }
+
+        return $result;
     }
 
     private function assertOpen(): void

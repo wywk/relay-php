@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.1] - 2026-12-15
+
+### Fixed — MCP client drops huge `serverInfo.icons` by default
+
+- `McpClient` 现在默认移除 `initialize` 结果里的 `serverInfo.icons`：图标是纯展示元数据（base64 SVG/PNG data URI，官方 `server-everything` 2.4.x 会带两个 SVG），Relay 不渲染它们，留在 `initialize()` 返回值与 `serverInfo()` 里只是无谓的内存与日志噪音。需要原样透传时构造选项传 `['include_icons' => true]`。其它 `serverInfo` 字段（`name` / `title` / `version` 等）与 `capabilities` 不受影响。
+- 文档：`docs/mcp.md`「协议与生命周期」补充该行为与 `include_icons` 选项。
+
+### Added — 真实 MCP server 冒烟脚本
+
+- 新增 `tools/mcp-smoke.php`（手动运行，不进 CI）：对官方 `@modelcontextprotocol/server-everything` 与 `@modelcontextprotocol/server-filesystem` 实跑 Phase 1——握手、工具发现、文本/图片结果展平、未知工具错误、`isError`、`McpToolBridge` 注册到 `AgentRunner`、真实文件读写、`close()` 后无孤儿进程。
+- 实测：PHP 7.4（Node 16 + server 1.0.0）与 PHP 8.2（Node 24 + server 2.4.1 / 2.4.3）各 **14 项全过**，协议版本 `2025-06-18`。真实世界的差异已被客户端覆盖：2.4.x 未知工具返回 JSON-RPC `-32602`，1.0.0 返回 `isError: true` 文本；filesystem 读不存在文件返回 `isError: true` + `ENOENT`。
+- 文档：`docs/mcp.md` 新增「真实 server 冒烟验证」小节。
+- 测试：`tests/McpClientTest.php` 新增 2 个用例（默认剥离 `icons`、`include_icons => true` 保留）。全量 **594 tests / 1800 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [2.1.0] - 2026-12-15
 
 ### Added — MCP 客户端（stdio 工具接入）
