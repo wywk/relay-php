@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.1.0] - 2026-12-15
+
+### Added — MCP 客户端（stdio 工具接入）
+
+- 新增 `Relay\Mcp\McpClient`：同步 MCP（Model Context Protocol）客户端，JSON-RPC 2.0 over stdio，零新增依赖（使用 `proc_open` 参数向量，不经过 shell）。懒握手：构造零 IO，首次调用才做 `initialize` → `notifications/initialized`（`capabilities` 正确编码为 JSON `{}`，而非 `[]`）；`initialize()` 幂等并缓存结果。默认协议版本 `2025-06-18`，协商结果通过 `protocolVersion()` 读取；`serverInfo()` / `capabilities()` / `isInitialized()` 可用。
+- `listTools()` 自动跟随 `nextCursor` 分页（最多 100 页，重复 cursor 防环）；每页中非数组条目跳过、缺 name 的工具抛 `McpException`。`callTool(string $name, array $arguments = [])` 空参数编码为 `{}`；返回 `McpToolResult`（`content` / `isError` / `structuredContent`）。
+- 等待响应期间：无 `id` 通知直接跳过；server 发起的请求（sampling/roots 等）回 JSON-RPC `-32601` 避免对方干等；过期/错配 `id` 的响应忽略。JSON-RPC `error` 转 `McpException`，保留 `rpcCode()` 与 `rpcData()`。`timeout` 是单个请求总时限（默认 30s），超时抛带 `timed out` 的 `McpException`。`close()` 幂等，关闭后调用抛 `McpException('... closed.')`。
+- 新增 `Relay\Mcp\StdioTransport`（实现 `McpTransport` 接口）：`proc_open` 参数向量启动子进程；stdout 非阻塞 + `stream_select()` 让每次 `receive()` 受超时约束；stderr 持续排空并保留末 4 KB，失败消息附 `Server stderr: …`（同时避免日志写满管道卡住子进程）；stdout 非 JSON 行视为协议违规抛错；`close()` 先关 stdin、短暂等待退出、必要时 SIGTERM → SIGKILL，避免孤儿子进程；`__destruct()` 兜底。命令参数校验（空命令 / 空可执行名 / 非字符串片段均抛错）。
+- 新增 `Relay\Mcp\McpTool`（`name` / `description` / `inputSchema`，`toTool(?string $name = null)` 空 schema 兜底为 `{type:object, properties:[]}`）与 `Relay\Mcp\McpToolResult`（`text()` 展平 content blocks：text 换行拼接、image/audio 占位符、resource 内嵌文本或 `[resource uri]`、resource_link、未知块 JSON 兜底；content 为空时回退 `structuredContent` 的 JSON）。
+- 新增 `Relay\Mcp\McpToolBridge`：`tools()` 返回 `list<Relay\DTO\Tool>`；`register(AgentRunner|ToolRegistry $target)` 一次性注册并返回数量；选项 `prefix` / `only` / `exclude`；暴露名中 `[A-Za-z0-9_-]` 外字符替换为 `_`，`tools/call` 始终用 MCP 原始名；空 description 用暴露名兜底。`isError: true` 在桥接 handler 中抛 `McpToolException`（携带原始结果），由 `ToolRegistry` / `AgentRunner` 转成 JSON error 回填模型，循环不中断。
+- 新增 `McpException`（可携带 JSON-RPC code/data）与 `McpToolException`。同步客户端语义已文档标注：一个 client 的 stdio 请求是一问一答，同一轮多工具在 Agent 层并行调度但会被 client 串行化。
+- 文档：新增 `docs/mcp.md`（协议与生命周期、stdio 传输细节、桥接语义与命名、安全边界、Phase 1 明确不做的事）；中英 README 特性条目、文档索引、示例表同步；`docs/agent.md` 相关文档加 MCP 链接。
+- 示例：`examples/mcp-tools.php`（离线可跑——启动 `examples/mcp-demo-server.php` 真实子进程 MCP server，`tools/list` 发现工具，桥接注册到 Agent，假模型一轮调两个工具并得到答案）与配套 demo server。
+- 测试：新增 `tests/McpClientTest.php` 19 个用例（懒握手与幂等、协议版本协商、分页与默认值、无名工具报错、content 展平与 structuredContent 回退、isError、JSON-RPC 错误 code/data、超时、通知/服务端请求/过期响应、关闭幂等、桥接前缀/过滤/名称清洗/错误回填、only 过滤与非法 target、AgentRunner 端到端、真实子进程 init/list/call/fail/unknown、stderr 排空、垃圾行、慢 server 超时、缺可执行文件与非法命令）与 `tests/fixtures/fake-mcp-server.php`。全量 **592 tests / 1793 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [2.0.1] - 2026-12-15
 
 ### Added — Agent 会话持久化（`Session`）

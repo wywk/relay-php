@@ -334,3 +334,4 @@ $session = new Session($store, 'chat:user-42', 86400, static function (array $me
 - [可靠性](./reliability.md) — 每轮复用的重试 / 熔断 / 降级
 - [离线示例](../examples/agent.php) — 无需 API key 的完整循环演示
 - [离线示例（会话持久化）](../examples/agent-session.php) — `Session` 跨 run 续聊、工具消息还原、system 不重复
+- [MCP 客户端](./mcp.md) — 用 `McpToolBridge` 把 MCP server 的工具注册进 `AgentRunner`
