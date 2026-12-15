@@ -92,6 +92,39 @@ final class ImagePart
         return new self('base64', $m[2], $m[1]);
     }
 
+    /**
+     * Lossless storage shape used by Message::toStorageArray() for session
+     * persistence. Provider-facing shapes (toOpenAIArray / toAnthropicArray)
+     * are not invertible — a base64 data URI cannot be told apart from a URL
+     * without parsing — so storage keeps kind / data / media type verbatim.
+     *
+     * @return array{kind: string, data: string, media_type: string}
+     */
+    public function toStorageArray(): array
+    {
+        return [
+            'kind' => $this->kind,
+            'data' => $this->data,
+            'media_type' => $this->mediaType,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $data output of {@see toStorageArray()}
+     */
+    public static function fromStorageArray(array $data): self
+    {
+        $kind = isset($data['kind']) && is_string($data['kind']) ? $data['kind'] : '';
+        $dataValue = isset($data['data']) && is_string($data['data']) ? $data['data'] : '';
+        $mediaType = isset($data['media_type']) && is_string($data['media_type']) ? $data['media_type'] : '';
+
+        if (($kind !== 'base64' && $kind !== 'url') || $dataValue === '' || ($kind === 'base64' && $mediaType === '')) {
+            throw new RelayException('ImagePart::fromStorageArray(): invalid payload.');
+        }
+
+        return new self($kind, $dataValue, $mediaType);
+    }
+
     public function kind(): string
     {
         return $this->kind;

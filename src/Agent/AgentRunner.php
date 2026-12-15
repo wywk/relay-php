@@ -67,7 +67,10 @@ final class AgentRunner
      *                                        max_result_chars (default 0 = no trimming),
      *                                        result_compressor (fn(string $name, string $output): string),
      *                                        on_approval (fn(Tool $tool, array $args): bool|string|null),
-     *                                        on_approval_error (fn(string $name, \Throwable $e): void)
+     *                                        on_approval_error (fn(string $name, \Throwable $e): void),
+     *                                        session (?Session: load history before the run and
+     *                                        save the full trace after it; mutually exclusive
+     *                                        with run()'s $history argument)
      */
     public function __construct(
         Relay $relay,
@@ -111,6 +114,11 @@ final class AgentRunner
     /**
      * Run a conversation to completion.
      *
+     * When the runner was built with `'session' => $session`, the prior
+     * history is loaded from that session and the resulting trace is saved
+     * back to it; pass no $history in that mode. Without a session the runner
+     * is stateless, exactly as before.
+     *
      * @param list<Message> $history optional prior messages (e.g. system prompt
      *                              or earlier turns). The user prompt is appended.
      */
@@ -147,8 +155,17 @@ final class AgentRunner
      */
     private function runLoop(string $prompt, array $history, bool $stream, ?callable $onDelta): AgentResult
     {
-        $messages = array_values($history);
-        if (isset($this->options['system']) && is_string($this->options['system']) && $this->options['system'] !== '') {
+        $session = $this->options['session'] ?? null;
+        if ($session !== null && ! $session instanceof Session) {
+            throw new RelayException('AgentRunner option "session" must be a Relay\\Agent\\Session instance.');
+        }
+        if ($session !== null && $history !== []) {
+            throw new RelayException('AgentRunner: pass either $history or a session, not both.');
+        }
+
+        $messages = $session !== null ? $session->messages() : array_values($history);
+        $hasSystem = $messages !== [] && $messages[0]->role === 'system';
+        if (! $hasSystem && isset($this->options['system']) && is_string($this->options['system']) && $this->options['system'] !== '') {
             array_unshift($messages, Message::system($this->options['system']));
         }
         $messages[] = Message::user($prompt);
@@ -206,6 +223,7 @@ final class AgentRunner
                     $stopReason,
                     $usage
                 );
+                $this->persistSession($session, $result);
 
                 return $result;
             }
@@ -244,6 +262,7 @@ final class AgentRunner
         }
 
         $result = new AgentResult('', $messages, $actualTurns, $calls, $results, $stopReason, $usage);
+        $this->persistSession($session, $result);
 
         if ($throwOnStop) {
             throw new AgentLoopException(
@@ -254,6 +273,19 @@ final class AgentRunner
         }
 
         return $result;
+    }
+
+    /**
+     * Save the completed trace when a session is attached. Called on every
+     * normal exit of runLoop() — final answer and guard-rail stops alike —
+     * and never when a provider exception aborts the loop, so a failed request
+     * leaves the previously saved history untouched.
+     */
+    private function persistSession(?Session $session, AgentResult $result): void
+    {
+        if ($session !== null) {
+            $session->save($result->messages);
+        }
     }
 
     /**

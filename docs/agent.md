@@ -259,6 +259,53 @@ $result = $agent->run('再帮我查上海', [
 // $result->messages 包含完整轨迹，可喂给下一次 run 或 Context/MessageWindow 裁剪
 ```
 
+### 会话持久化：`Session`（v2.0.1）
+
+跨请求的多轮对话不必自己拼 `$history`：把 `Session` 挂到 runner 上，它在循环开始前读取历史，结束后把完整轨迹写回存储。
+
+```php
+use Relay\Agent\Session;
+use Relay\Retrieval\CacheStoreFactory;
+
+$session = new Session(
+    CacheStoreFactory::create('redis'),   // 任意 CacheStore：redis / laravel / psr16 / 实例
+    'chat:user-42',                       // 会话 id
+    86400                                 // TTL 秒（每次保存刷新；null 永不过期）
+);
+
+$agent = $ai->agent([
+    'system'  => '你是天气助手。',
+    'session' => $session,
+]);
+
+$agent->run('北京今天天气？');   // 落盘 system + user + assistant(tool_calls) + tool + assistant
+$agent->run('那上海呢？');       // 自动续接上一轮，含工具调用/结果消息
+```
+
+新的 HTTP 请求里重建 runner 也一样：只要指向同一个 store 与 id，历史自动读回，不需要把消息塞进进程内存或手写序列化。
+
+语义与边界：
+
+- **存了什么**：就是 `AgentResult::$messages`——system、user、assistant、assistant(tool_calls)、tool 逐条保留。`Message::toStorageArray()` / `fromStorageArray()` 是专门的无损存储格式（区别于面向 provider 的 `toArray()`），`toolCalls` 的 id/name/arguments、`toolCallId`、图片 `parts`、`cacheable` 都能原样还原。
+- **落盘时机**：正常结束（`answer`）与护栏停止（`max_turns` / `loop`，包括 `throw_on_stop` 抛异常之前）都会保存；provider 异常中断的请求**不保存**，旧历史保持不变。
+- **system 不重复**：已持久化的历史若以 system 开头，再次运行不会再前置一份 `system` 选项；只有首轮（历史为空）才会自动补上。
+- **与 `$history` 互斥**：挂了 `session` 就不能再传 `$history`，否则抛 `RelayException`。
+- **`save()` 是全量替换**，不是追加；空列表会删除条目，`clear()` 直接把会话从 store 里删掉。
+- **限长**：构造第四参传 trimmer，保存前裁剪。`MessageWindow` 的三种策略都会保留 system 并成组保留工具调用/结果对：
+
+```php
+use Relay\Context\MessageWindow;
+
+$session = new Session($store, 'chat:user-42', 86400, static function (array $messages): array {
+    return MessageWindow::fitTokens($messages, 6000);
+});
+```
+
+- **并发**：load → run → save 是读改写、没有加锁，同一个会话 id 同时只应有一个请求在写（后写覆盖先写）；多端/并发场景请用不同 id。
+- **坏数据容错**：store 里损坏或不合法的条目读取时会被跳过，不会让一次真实请求失败。
+
+完整离线示例见 [examples/agent-session.php](../examples/agent-session.php)。
+
 ## 手动 function calling vs AgentRunner
 
 | | 手动 `Relay::chat()` | `AgentRunner` |
@@ -286,3 +333,4 @@ $result = $agent->run('再帮我查上海', [
 - [AI 门面](./frameworks.md) — 各框架怎么拿到 `$ai` / `$agent`
 - [可靠性](./reliability.md) — 每轮复用的重试 / 熔断 / 降级
 - [离线示例](../examples/agent.php) — 无需 API key 的完整循环演示
+- [离线示例（会话持久化）](../examples/agent-session.php) — `Session` 跨 run 续聊、工具消息还原、system 不重复

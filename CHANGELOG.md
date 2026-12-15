@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] - 2026-12-15
+
+### Added — Agent 会话持久化（`Session`）
+
+- 新增 `Relay\Agent\Session`：`AgentRunner` 的可持久化历史视图，架在任意 `CacheStore` 上（`CacheStoreFactory::create('redis' | 'laravel' | 'psr16' | 'array')` 或自有实例）。构造 `new Session(CacheStore $store, string $id, ?int $ttlSeconds = null, ?callable $trimmer = null)`，提供 `messages()` / `save()` / `clear()` / `id()` / `key()`。存储键为 `relay.session.<id>`；TTL 每次保存刷新（滑动过期），`null` 永不过期；空 id / 非正 TTL / 非 `Message` 列表 / 非法 trimmer 一律抛 `RelayException`。
+- `Message::toStorageArray()` / `Message::fromStorageArray()`：无损存储格式，与面向 provider wire 的 `toArray()` 分开，`role` / `content` / `tool_call_id` / `tool_calls`（id、name、arguments）/ `cacheable` / `parts` 全部可往返，还原后 `toArray()` 逐字节一致。`ImagePart` 配套 `toStorageArray()` / `fromStorageArray()`（保存 `kind` / `data` / `media_type`，因为 provider 渲染形状把 base64 与 URL 混成同一个 data URI，不可逆）。存储里损坏或不合法的条目读取时跳过，不拖垮真实请求。
+- `AgentRunner` 新增 `'session'` 选项：循环前 `messages()` 载入历史，循环结束把完整轨迹 `save()` 回会话；`run()` 与 `runStreamed()` 同时生效。落盘覆盖 `answer` 与护栏停止（`max_turns` / `loop`，含 `throw_on_stop` 抛异常之前）；provider 异常中断**不保存**，旧历史保持不变。已持久化的历史若以 system 开头，不再前置 `system` 选项（避免重复 system 提示）；与 `$history` 同时使用、或传入非 `Session` 选项均抛 `RelayException`。`save()` 为全量替换、空列表删除条目；load → run → save 是读改写不加锁，同一会话 id 同时只应有一个写者（文档已标注）。
+- trimmer：第四参在保存前裁剪历史，与 `MessageWindow::keepLast()` / `fitTokens()` 直接搭配——两者都保留 system 并把工具调用与工具结果成组保留，不会产生孤立的 tool 消息。裁剪只影响落盘内容，当次返回的 `AgentResult` 仍是完整轨迹。
+- 文档：`docs/agent.md` 的「续接历史 / 多轮对话」扩写并新增「会话持久化：`Session`（v2.0.1）」（用法、语义与边界、trimmer）；中英 README 对比表、特性条目、文档索引与示例表同步；新增 `examples/agent-session.php`（离线，展示首轮工具调用落盘 → 新 runner 从同一 store 续聊，模型侧看到还原后的 `tool_calls` 与 `tool` 消息且 system 仅一条）。
+- 测试：新增 `tests/SessionTest.php` 22 个用例（Message/ImagePart 往返保真、Session 存取/键前缀/TTL 透传/空保存删除/clear/坏条目跳过/四类参数校验/trimmer 保留工具对、AgentRunner 跨 run 续聊且 system 不重复、工具调用与结果还原到 provider 请求、失败不改历史、`max_turns` 与 `throw_on_stop` 落盘、`runStreamed` 落盘、`$history` 互斥、非法 session 选项、trimmer 限长）。全量 **573 tests / 1674 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例因缺少扩展跳过）。
+
 ## [2.0.0] - 2026-12-09
 
 ### Changed — 移除 Guzzle 运行时依赖（自建 HTTP 传输层）

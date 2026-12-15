@@ -107,3 +107,17 @@ MessageWindow::keepLast($messages, 2);
 - 某个非 system 组单独就超预算：整组跳过，继续尝试更早的组；
 - 空消息列表：返回空数组；
 - `limit` 为负数：按 0 处理。
+
+## 与 Agent Session 配合
+
+`AgentRunner` 挂上 `Session` 后历史会持续增长，把 `MessageWindow` 作为 `Session` 的 trimmer 即可在每次落盘前自动裁剪（返回的 `AgentResult` 不受影响，仍是完整轨迹）：
+
+```php
+use Relay\Agent\Session;
+
+$session = new Session($store, 'chat:user-42', 86400, static function (array $messages): array {
+    return MessageWindow::fitTokens($messages, 6000);
+});
+```
+
+因为 `MessageWindow` 成组保留工具调用与结果，裁剪后的历史仍能直接丢给 provider。会话持久化细节见 [agent.md](./agent.md)。

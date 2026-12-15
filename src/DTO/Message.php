@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Relay\DTO;
 
+use Relay\Exceptions\RelayException;
+
 final class Message
 {
     /** @var string */
@@ -149,5 +151,91 @@ final class Message
         }
 
         return ['role' => $this->role, 'content' => $this->content];
+    }
+
+    /**
+     * Lossless, storage-oriented payload for session persistence
+     * (Relay\Agent\Session). Unlike toArray(), which renders provider wire
+     * format, this keeps every constructor field so a persisted history
+     * rebuilds into an identical Message: tool call intent, tool result id,
+     * multimodal parts and the prompt-cache marker all survive a round trip.
+     *
+     * @return array<string, mixed>
+     */
+    public function toStorageArray(): array
+    {
+        $toolCalls = null;
+        if ($this->toolCalls !== null) {
+            $toolCalls = [];
+            foreach ($this->toolCalls as $call) {
+                $toolCalls[] = [
+                    'id' => $call->id,
+                    'name' => $call->name,
+                    'arguments' => $call->arguments,
+                ];
+            }
+        }
+
+        $parts = null;
+        if ($this->parts !== null) {
+            $parts = [];
+            foreach ($this->parts as $part) {
+                $parts[] = $part->toStorageArray();
+            }
+        }
+
+        return [
+            'role' => $this->role,
+            'content' => $this->content,
+            'tool_call_id' => $this->toolCallId,
+            'tool_calls' => $toolCalls,
+            'cacheable' => $this->cacheable,
+            'parts' => $parts,
+        ];
+    }
+
+    /**
+     * Rebuild a message from {@see toStorageArray()} output.
+     *
+     * @param array<string, mixed> $data
+     */
+    public static function fromStorageArray(array $data): self
+    {
+        $role = isset($data['role']) && is_string($data['role']) ? $data['role'] : '';
+        if ($role === '') {
+            throw new RelayException('Message::fromStorageArray(): missing role.');
+        }
+
+        $content = isset($data['content']) && is_string($data['content']) ? $data['content'] : '';
+        $toolCallId = isset($data['tool_call_id']) && is_string($data['tool_call_id'])
+            ? $data['tool_call_id']
+            : null;
+
+        $toolCalls = null;
+        if (isset($data['tool_calls']) && is_array($data['tool_calls'])) {
+            $toolCalls = [];
+            foreach ($data['tool_calls'] as $call) {
+                if (! is_array($call)) {
+                    continue;
+                }
+                $toolCalls[] = new ToolCall(
+                    (string) ($call['id'] ?? ''),
+                    (string) ($call['name'] ?? ''),
+                    (string) ($call['arguments'] ?? '')
+                );
+            }
+        }
+
+        $parts = null;
+        if (isset($data['parts']) && is_array($data['parts'])) {
+            $parts = [];
+            foreach ($data['parts'] as $part) {
+                if (is_array($part)) {
+                    $parts[] = ImagePart::fromStorageArray($part);
+                }
+            }
+        }
+
+        return new self($role, $content, $toolCallId, $toolCalls, (bool) ($data['cacheable'] ?? false), $parts);
     }
 }
