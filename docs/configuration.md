@@ -175,7 +175,7 @@ $semantic = RelayFactory::semanticRetriever([
         'base_uri' => 'https://api.siliconflow.cn/v1',
         'model' => 'BAAI/bge-m3',
     ],
-    'vector_store' => null,        // null = 内存实现；Milvus 见下表
+    'vector_store' => null,        // null = 内存实现；Milvus / Qdrant / PgVector 见下
     'index' => 'default',          // 命名空间（统计/钩子用）
     'threshold' => 0.92,           // 余弦相似度门槛（0..1），高于它才算命中
     'top_k' => 1,
@@ -193,6 +193,21 @@ $semantic = RelayFactory::semanticRetriever([
                    'dimension' => 1024, 'auto_create' => true],
 ```
 
+其他后端（v2.5.0 起）：
+
+```php
+// Qdrant REST（零新增依赖，经内建 HTTP 传输）
+'vector_store' => ['type' => 'qdrant', 'base_uri' => 'http://127.0.0.1:6333',
+                   'collection' => 'relay_semantic', 'api_key' => '',
+                   'vector_size' => 1024, 'auto_create' => true],
+
+// PostgreSQL + pgvector（PDO；或提供 dsn/username/password）
+'vector_store' => ['type' => 'pgvector', 'pdo' => $pdo,
+                   'table' => 'relay_semantic', 'dimensions' => 1024],
+```
+
+细节见 [vector-stores.md](./rag/vector-stores.md)。
+
 embedding 或向量库异常时自动降级走 `inner`，主流程不受影响。命中/未命中统计：`$semantic->getStats()`。
 
 ## `knowledgeBase()`（知识库）
@@ -204,11 +219,12 @@ use Relay\RelayFactory;
 
 $kb = RelayFactory::knowledgeBase([
     'embedder' => [...],           // 必填，同上
-    'vector_store' => null,        // null = 内存实现；或 Milvus 配置（见上节）
+    'vector_store' => null,        // null = 内存实现；或 Milvus / Qdrant / PgVector 配置（见上节）
     'splitter' => [                // 兜底切长段；省略时默认 character 800/100
-        'type' => 'character',
+        'type' => 'recursive',     // v2.5.0：递归切分；也可用 'character'
         'chunk_size' => 800,
         'chunk_overlap' => 100,
+        // 'separators' => ["\n\n", "\n", '。', ' '],  // 可选
     ],
     'index' => 'faq',              // 共享一个向量库时的命名空间
     'top_k' => 5,                  // 检索条数

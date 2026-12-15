@@ -42,6 +42,9 @@ use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
 use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
+use Relay\Retrieval\PgVectorStore;
+use Relay\Retrieval\QdrantVectorStore;
+use Relay\Retrieval\RecursiveTextSplitter;
 use Relay\Retrieval\BM25Index;
 use Relay\Retrieval\CohereReranker;
 use Relay\Retrieval\HybridRetriever;
@@ -568,7 +571,9 @@ final class RelayFactory
      *     'embedder'  => EmbeddingProvider | config array for embedder(),  (required)
      *     'vector_store' => VectorStore | 'memory'
      *                       | ['type' => 'milvus', 'base_uri' => ..., 'token' => ...,
-     *                          'collection' => ..., 'dimension' => 1024, ...],
+     *                          'collection' => ..., 'dimension' => 1024, ...]
+     *                       | ['type' => 'qdrant', 'base_uri' => ..., 'collection' => ...]
+     *                       | ['type' => 'pgvector', 'pdo' => PDO|'dsn' => ..., ...],
      *                       // defaults to in-memory InMemoryVectorStore
      *     'index'     => 'default',      // namespace for stats / hooks
      *     'threshold' => 0.92,           // cosine similarity gate (0..1)
@@ -903,10 +908,15 @@ final class RelayFactory
      * [
      *     'embedder'      => EmbeddingProvider | config array for embedder(),  (required)
      *     'vector_store'  => VectorStore | 'memory'
-     *                        | ['type' => 'milvus', ...],   // defaults to in-memory
+     *                        | ['type' => 'milvus', ...]
+     *                        | ['type' => 'qdrant', 'base_uri' => ..., 'collection' => ..., ...]
+     *                        | ['type' => 'pgvector', 'pdo' => PDO|'dsn' => ..., ...],
+     *                        // defaults to in-memory
      *     'splitter'      => TextSplitter
      *                        | ['type' => 'character', 'chunk_size' => 800,
-     *                           'chunk_overlap' => 100],
+     *                           'chunk_overlap' => 100]
+     *                        | ['type' => 'recursive', 'chunk_size' => 800,
+     *                           'chunk_overlap' => 100, 'separators' => [...]],
      *     'index'         => 'default',   // namespace when sharing one store
      *     'top_k'         => 5,
      *     'min_score'     => 0.01,         // minimum cosine similarity
@@ -1028,9 +1038,21 @@ final class RelayFactory
                     isset($spec['chunk_overlap']) ? (int) $spec['chunk_overlap'] : 100
                 );
             }
+            if ($type === 'recursive' || $type === 'recursive_character') {
+                $separators = null;
+                if (isset($spec['separators']) && is_array($spec['separators'])) {
+                    $separators = $spec['separators'];
+                }
+
+                return new RecursiveTextSplitter(
+                    isset($spec['chunk_size']) ? (int) $spec['chunk_size'] : 800,
+                    isset($spec['chunk_overlap']) ? (int) $spec['chunk_overlap'] : 100,
+                    $separators
+                );
+            }
 
             throw new RelayException(sprintf(
-                'Relay config error: unknown splitter type "%s" (expected "character").',
+                'Relay config error: unknown splitter type "%s" (expected "character" or "recursive").',
                 $type
             ));
         }
@@ -1058,12 +1080,42 @@ final class RelayFactory
             if ($type === 'milvus') {
                 return new MilvusVectorStore($spec);
             }
+            if ($type === 'qdrant') {
+                return new QdrantVectorStore($spec);
+            }
+            if ($type === 'pgvector' || $type === 'pgsql' || $type === 'postgres') {
+                $options = $spec;
+                unset($options['type']);
+                $pdo = $options['pdo'] ?? null;
+                unset($options['pdo']);
+
+                if ($pdo instanceof \PDO) {
+                    return new PgVectorStore($pdo, $options);
+                }
+                if (isset($options['dsn']) && is_string($options['dsn']) && $options['dsn'] !== '') {
+                    $dsn = $options['dsn'];
+                    $user = isset($options['username']) ? (string) $options['username'] : (isset($options['user']) ? (string) $options['user'] : null);
+                    $password = isset($options['password']) ? (string) $options['password'] : null;
+                    unset($options['dsn'], $options['username'], $options['user'], $options['password']);
+                    try {
+                        $pdo = new \PDO($dsn, $user, $password, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION]);
+                    } catch (\Throwable $e) {
+                        throw new RelayException('Relay config error: failed to connect pgvector PDO: '.$e->getMessage(), 0, $e);
+                    }
+
+                    return new PgVectorStore($pdo, $options);
+                }
+
+                throw new RelayException(
+                    'Relay config error: vector_store "pgvector" requires a "pdo" instance or a "dsn".'
+                );
+            }
             if ($type === 'memory' || $type === 'array') {
                 return new InMemoryVectorStore();
             }
 
             throw new RelayException(sprintf(
-                'Relay config error: unknown vector_store type "%s" (expected "milvus" or "memory").',
+                'Relay config error: unknown vector_store type "%s" (expected "milvus", "qdrant", "pgvector" or "memory").',
                 $type
             ));
         }

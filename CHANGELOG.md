@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.5.0] - 2026-12-15
+
+### Added — RAG 生产化组件（RecursiveTextSplitter + QdrantVectorStore + PgVectorStore）
+
+- **新增 `Relay\Retrieval\RecursiveTextSplitter`**（实现 `TextSplitter`，零依赖）：按分隔符优先级「段落空行 → 换行 → 中文句末（。！？；）→ 英文句末 → 空格 → 硬切字符」递归切分，仅当片段仍超长才降级到下一级；支持 `chunk_size`（默认 800）、`chunk_overlap`（默认 100）、自定义 `separators` 与 `length_function`（如 token 估算）；UTF-8 安全、非法字节回退字节切分；前缀 overlap 按上一块尾部字符截取（下一块本身已满时跳过重叠而不超长）；最终切片 `trim()` 并跳过空块，继承 metadata、补 `source` / `chunk_index`。构造参数校验（size>=1、0<=overlap<size、分隔符必须为字符串）。
+- **新增 `Relay\Retrieval\QdrantVectorStore`**（实现 `VectorStore`，零新增依赖）：走 Relay 的 HTTP `Transport`（默认内建 cURL，可注入 Guzzle/PSR-18/测试桩）。`upsert` → `POST /collections/{c}/points?wait=true`（先懒建 collection：`GET` 404 时 `PUT` 创建，`vector_size`/`auto_create` 可配、维度来自配置或首条向量）；`search` → `POST /collections/{c}/points/search`（`score_threshold` + `with_payload`，Cosine 直接返回相似度，按 `minScore` 过滤降序）；`delete` → `points/delete`；`clear` → 空 filter 删除全部点（不删 collection）。任意字符串 id 经 `QdrantVectorStore::pointId()` 确定性映射为 UUID（UUID/数字 id 原样保留），payload 以保留键 `__relay_id` 保存原 id、搜索时还原并移除；`api_key` 走 `api-key` 头；非 2xx / 非 JSON 抛 `ProviderException`；维度不匹配发请求前抛 `RelayException`。
+- **新增 `Relay\Retrieval\PgVectorStore`**（实现 `VectorStore`，PDO）：表结构 `id TEXT PRIMARY KEY, embedding vector(N), payload JSONB`，表名仅允许简单标识符；首次 `upsert` 懒建表（`CREATE TABLE IF NOT EXISTS`，维度取自 `dimensions` 或首条向量；pgvector 扩展需用户预先 `CREATE EXTENSION vector`）；`upsert` 用 `ON CONFLICT (id) DO UPDATE`；`search` 用余弦距离 `<=>` 计算 `score = 1 - distance` 并在 SQL 内过滤 `min_score`、`ORDER BY <=> ASC LIMIT topK`；`delete` 按 id，`clear` 仅清该表；`vectorLiteral()` 公开静态方法格式化为 `[0.1,...]`。
+- **`RelayFactory` 配置扩展**：`knowledgeBase` / `semanticRetriever` 的 `vector_store` 新增 `['type' => 'qdrant', ...]`、`['type' => 'pgvector'|'pgsql'|'postgres', 'pdo' => PDO | 'dsn' => ..., ...]`；`splitter` 新增 `['type' => 'recursive'|'recursive_character', 'chunk_size', 'chunk_overlap', 'separators']`。
+- **测试与示例**：新增 `tests/RagProductionTest.php` 9 个用例 / 114 断言（递归切分段落/overlap/硬切/自定义长度/校验、Qdrant 建表/upsert/search/delete/clear/维度/错误包装/UUID 映射、PgVector SQL/参数/结果映射/校验/工厂接线、未知 splitter 报错与 Qdrant 工厂端到端）与离线示例 `examples/rag-production.php`；新增文档 `docs/rag/vector-stores.md`，同步 `docs/rag/knowledge-base.md`、`docs/configuration.md`、`config/relay.php`、中英 README。全量 **657 tests / 2306 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.4.0] - 2026-12-15
 
 ### Added — Agent 检查点加固（工具调用级进度、运行租约、待审批索引、压缩与统计）

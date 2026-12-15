@@ -236,7 +236,8 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Agent 断点续跑与延迟审批** — `CheckpointStore`（任意 `CacheStore`）+ `runResumable()` / `resumeRun()` / `resumeRunStreamed()`：第一轮前与每轮完成后保存检查点，provider 异常或 worker 重启后从断点继续、不重放已完成轮次；`defer_approvals` 在工具执行前暂停，返回 `stopReason = awaiting_approval` 与 `pendingToolCalls`，`resumeRun($runId, ['call_id' => true|false|'拒绝原因'])` 应用决策（缺省按拒绝）；`max_turns` 与循环检测跨暂停累计。`Session` 仅在最终完成时落盘。v2.4.0 起进度细化到每个工具调用（工具执行中途崩溃恢复时不重跑已完成的工具、副作用只发生一次）、自动运行租约防并发写、`pending()` 待审批运行索引、可选 gzip 压缩与 `stats()` 体积统计。
 - **子 Agent 作为工具** — `SubAgentTool` 把内层 `AgentRunner` 包成 `Tool`（参数 `prompt`）注册给外层，返回内层最终答案；内层非 answer 停止/异常转为外层工具错误回填；`max_depth`（默认 3）防递归；`on_result` 可观察内层 usage。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
-- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
+- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
+- **更多向量库与切分器（v2.5.0）** — `QdrantVectorStore`（REST，经内建 HTTP 传输，自动建 collection、UUID id 映射）与 `PgVectorStore`（PostgreSQL + pgvector，PDO，懒建表、JSONB payload）；`RecursiveTextSplitter` 按段落 → 换行 → 句末标点递归切分并带 overlap，`knowledge_base` / `semantic_cache` 的 `vector_store` 与 `splitter` 配置已支持。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
 - **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
@@ -280,6 +281,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
 - [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答
+- [向量库与切分器](./docs/rag/vector-stores.md) — Qdrant / PgVector 存储与 RecursiveTextSplitter 递归切分
 - [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / 目录树 → 语义分段
 - [检索缓存](./docs/rag/retrieval-cache.md) — 查询归一化与结果缓存
 - [缓存接入统一指南](./docs/rag/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
@@ -309,6 +311,7 @@ composer test
 | `tutorial-support-bot.php` | 端到端客服助手：教程 9 个阶段串在一个离线脚本里 |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
+| `rag-production.php` | 离线：RecursiveTextSplitter 递归切分 + 知识库检索（可无缝换 Qdrant / PgVector） |
 | `rerank.php` | 离线：关键词兜底 + Cohere 兼容端点（Mock）两路精排对比 |
 | `hybrid-search.php` | 离线：纯向量 vs 纯 BM25 vs RRF 融合对比（订单号命中） |
 | `rag-advanced.php` | 离线：查询改写 + 元数据过滤 + 引用面包屑 + 注入隔离 |

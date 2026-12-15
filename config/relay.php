@@ -209,7 +209,7 @@ return [
     //         'model' => 'BAAI/bge-m3',
     //     ],
     //     'vector_store' => [                // or 'memory' (in-process, zero deps)
-    //         'type' => 'milvus',
+    //         'type' => 'milvus',            // or 'qdrant' / 'pgvector' (docs/rag/vector-stores.md)
     //         'base_uri' => 'http://127.0.0.1:19530',
     //         'token' => '',                 // Authorization header (no Bearer prefix)
     //         'collection' => 'relay_semantic_cache',
@@ -218,6 +218,10 @@ return [
     //         // 'score_mode' => 'cosine',   // cosine | ip | identity
     //         // 'auto_create' => true,      // auto-create + load the collection
     //     ],
+    //     // Qdrant example: ['type' => 'qdrant', 'base_uri' => 'http://127.0.0.1:6333',
+    //     //   'collection' => 'relay_semantic_cache', 'api_key' => '', 'vector_size' => 1024],
+    //     // PgVector example: ['type' => 'pgvector', 'pdo' => $pdo, 'table' => 'relay_semantic',
+    //     //   'dimensions' => 1024],
     //     'threshold' => 0.92,               // similarity gate, 0..1
     //     'top_k' => 1,
     //     'ttl' => 300,                      // 0 = no expiry
@@ -270,14 +274,17 @@ return [
     //         'model' => 'BAAI/bge-m3',
     //     ],
     //     'vector_store' => [                // or 'memory' (in-process, zero deps)
-    //         'type' => 'milvus',
+    //         'type' => 'milvus',            // or 'qdrant' / 'pgvector' (docs/rag/vector-stores.md)
     //         'base_uri' => 'http://127.0.0.1:19530',
     //         'token' => '',
     //         'collection' => 'my_knowledge',
     //         'dimension' => 1024,
     //         'auto_create' => true,
     //     ],
-    //     'splitter' => ['type' => 'character', 'chunk_size' => 800, 'chunk_overlap' => 100],
+    //     // Qdrant:    ['type' => 'qdrant', 'base_uri' => 'http://127.0.0.1:6333', 'collection' => 'my_knowledge', 'vector_size' => 1024]
+    //     // PgVector:  ['type' => 'pgvector', 'pdo' => $pdo, 'table' => 'my_knowledge', 'dimensions' => 1024]
+    //     // recursive = paragraph/sentence-aware splitting with overlap:
+    //     'splitter' => ['type' => 'recursive', 'chunk_size' => 800, 'chunk_overlap' => 100],
     //     'index' => 'faq',                  // namespace when sharing one vector store
     //     'top_k' => 5,
     //     'min_score' => 0.01,               // filters out unrelated (orthogonal) hits

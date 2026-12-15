@@ -214,19 +214,36 @@ $kb->ingest($loader->load('/path/to/docs'));
 
 ## 6. 切分策略
 
-内置 `CharacterTextSplitter` 按 Unicode 字符切分（中文不会被切坏），优先在换行或句号处断句：
+内置两种切分器（都按 Unicode 字符长度计算，中文不会被切坏）：
 
 ```php
-$splitter = new CharacterTextSplitter(
-    800,   // chunk_size
-    100,   // chunk_overlap：相邻切片重叠，避免答案跨边界被切开
+use Relay\Retrieval\CharacterTextSplitter;
+use Relay\Retrieval\RecursiveTextSplitter;
+
+// 1) 固定窗口 + 窗口后半段优先找换行/句号断点
+$splitter = new CharacterTextSplitter(800, 100);
+
+// 2) v2.5.0 推荐：递归字符切分——段落 → 换行 → 句子标点 → 空格 → 硬切，
+//    尽量保持自然段完整，相邻切片带 overlap
+$splitter = new RecursiveTextSplitter(
+    800,    // chunk_size
+    100,    // chunk_overlap：相邻切片重叠，避免答案跨边界被切开
+    null,   // separators（可选）：自定义分隔符优先级
+    null    // length_function（可选）：fn(string $text): int，可按 token 估算
 );
 
 $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 ```
 
+配置化构建同样支持：
+
+```php
+'splitter' => ['type' => 'recursive', 'chunk_size' => 800, 'chunk_overlap' => 100],
+```
+
 自定义切分实现 `Relay\Contracts\TextSplitter` 即可（比如按 Markdown 标题切）。每个切片都会
-继承原文档的 metadata，并补上 `source` 和 `chunk_index`。
+继承原文档的 metadata，并补上 `source` 和 `chunk_index`。切分器与向量库的更完整说明见
+[vector-stores.md](./vector-stores.md)。
 
 ## 7. 参数与生产注意
 
@@ -250,4 +267,5 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 - [检索缓存](./retrieval-cache.md) — 归一化 + 结果缓存
 - [语义相似缓存](./semantic-cache.md) — 基于相似度的缓存
 - [Milvus 部署](./milvus-deployment.md) — 生产向量库部署
+- [向量库与切分器](./vector-stores.md) — QdrantVectorStore / PgVectorStore / RecursiveTextSplitter
 - [框架接入](../frameworks.md) — 各框架怎么拿到 `$ai` / `$kb`
