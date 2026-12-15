@@ -172,7 +172,7 @@ final class AgentRunner
         $messages = $this->initialMessages($prompt, $history, $session);
         $checkpoint = new AgentRunCheckpoint($messages);
 
-        return $this->executeLoop($checkpoint, $stream, $onDelta, $session, null, null, false);
+        return $this->executeLoop($checkpoint, $stream, $onDelta, $session, null, null, false, null);
     }
 
     /**
@@ -222,24 +222,30 @@ final class AgentRunner
     private function startResumable(string $runId, string $prompt, array $history, bool $stream, ?callable $onDelta): AgentResult
     {
         $checkpoints = $this->requireCheckpointStore();
-        if ($checkpoints->load($runId) !== null) {
-            throw new RelayException(sprintf(
-                'A checkpoint already exists for run "%s"; call resumeRun() to continue it or use another run id.',
-                $runId
-            ));
+        $token = $checkpoints->acquire($runId);
+
+        try {
+            if ($checkpoints->load($runId) !== null) {
+                throw new RelayException(sprintf(
+                    'A checkpoint already exists for run "%s"; call resumeRun() to continue it or use another run id.',
+                    $runId
+                ));
+            }
+
+            $session = $this->sessionOption();
+            $messages = $this->initialMessages($prompt, $history, $session);
+            $checkpoint = new AgentRunCheckpoint($messages);
+
+            // Persist the initial state before the first model call so a failure on
+            // turn 1 can also be resumed.
+            $checkpoints->save($runId, $checkpoint, $token);
+
+            $defer = (bool) ($this->options['defer_approvals'] ?? false);
+
+            return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+        } finally {
+            $checkpoints->release($runId, $token);
         }
-
-        $session = $this->sessionOption();
-        $messages = $this->initialMessages($prompt, $history, $session);
-        $checkpoint = new AgentRunCheckpoint($messages);
-
-        // Persist the initial state before the first model call so a failure on
-        // turn 1 can also be resumed.
-        $checkpoints->save($runId, $checkpoint);
-
-        $defer = (bool) ($this->options['defer_approvals'] ?? false);
-
-        return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer);
     }
 
     /**
@@ -248,38 +254,55 @@ final class AgentRunner
     private function resumeResumable(string $runId, array $approvals, bool $stream, ?callable $onDelta): AgentResult
     {
         $checkpoints = $this->requireCheckpointStore();
-        $checkpoint = $checkpoints->load($runId);
-        if ($checkpoint === null) {
-            throw new RelayException(sprintf('No checkpoint found for run "%s".', $runId));
-        }
+        $token = $checkpoints->acquire($runId);
 
-        $session = $this->sessionOption();
-        $defer = (bool) ($this->options['defer_approvals'] ?? false);
-
-        if ($checkpoint->isAwaitingApproval()) {
-            $pending = $checkpoint->pendingCalls;
-            $outputs = $this->applyDeferredApprovals($pending, $approvals);
-
-            foreach ($pending as $i => $call) {
-                $checkpoint->calls[] = $call;
-                $output = $this->compress($call->name, $outputs[$i]);
-                $checkpoint->results[] = $output;
-                $checkpoint->messages[] = Message::toolResult($call->id, $output);
+        try {
+            $checkpoint = $checkpoints->load($runId);
+            if ($checkpoint === null) {
+                throw new RelayException(sprintf('No checkpoint found for run "%s".', $runId));
             }
 
-            $repeated = $checkpoint->pendingRepeated;
-            $checkpoint->pendingCalls = [];
-            $checkpoint->pendingRepeated = false;
-            $checkpoint->status = AgentRunCheckpoint::STATUS_RUNNING;
+            $session = $this->sessionOption();
+            $defer = (bool) ($this->options['defer_approvals'] ?? false);
 
-            if ($repeated) {
-                return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId);
+            if ($checkpoint->isAwaitingApproval()) {
+                // Decisions apply only to calls without an output yet; if a
+                // previous resume crashed mid-execution, finished calls are
+                // kept and their decisions are not asked for again.
+                $checkpoint->status = AgentRunCheckpoint::STATUS_RUNNING;
+                $repeated = $checkpoint->pendingRepeated;
+
+                $this->runPendingToolCalls($checkpoint, $approvals, false, $checkpoints, $runId, $token);
+                $this->applyPendingResults($checkpoint);
+
+                if ($repeated) {
+                    return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+                }
+
+                $checkpoints->save($runId, $checkpoint, $token);
+            } elseif ($checkpoint->pendingCalls !== []) {
+                // A previous attempt failed while executing this turn's tools
+                // (or the worker died): finish only the calls with no output
+                // yet. Calls that already ran are not re-executed. When not in
+                // deferred mode the on_approval hook is re-applied to the
+                // remaining calls, so a crash before a call was checked can
+                // never let an unapproved tool run (deferred-mode calls were
+                // already human-approved via $approvals).
+                $repeated = $checkpoint->pendingRepeated;
+                $this->runPendingToolCalls($checkpoint, null, ! $defer, $checkpoints, $runId, $token);
+                $this->applyPendingResults($checkpoint);
+
+                if ($repeated) {
+                    return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+                }
+
+                $checkpoints->save($runId, $checkpoint, $token);
             }
 
-            $checkpoints->save($runId, $checkpoint);
+            return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+        } finally {
+            $checkpoints->release($runId, $token);
         }
-
-        return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer);
     }
 
     private function executeLoop(
@@ -289,7 +312,8 @@ final class AgentRunner
         ?Session $session,
         ?CheckpointStore $checkpointStore,
         ?string $runId,
-        bool $deferApprovals
+        bool $deferApprovals,
+        ?string $lockToken
     ): AgentResult {
         $maxTurns = $this->optionInt('max_turns', 10, 1);
         $maxRepeats = $this->optionInt('max_repeats', 3, 1);
@@ -344,7 +368,7 @@ final class AgentRunner
                 );
                 $this->persistSession($session, $result);
                 if ($checkpointStore !== null && $runId !== null) {
-                    $checkpointStore->delete($runId);
+                    $checkpointStore->delete($runId, $lockToken);
                 }
 
                 return $result;
@@ -368,10 +392,9 @@ final class AgentRunner
             if ($deferApprovals) {
                 $checkpoint->status = AgentRunCheckpoint::STATUS_AWAITING_APPROVAL;
                 $checkpoint->pendingCalls = array_values($response->toolCalls);
+                $checkpoint->pendingOutputs = array_fill(0, count($checkpoint->pendingCalls), null);
                 $checkpoint->pendingRepeated = $repeated;
-                if ($checkpointStore !== null && $runId !== null) {
-                    $checkpointStore->save($runId, $checkpoint);
-                }
+                $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
 
                 return new AgentResult(
                     '',
@@ -385,28 +408,30 @@ final class AgentRunner
                 );
             }
 
-            $outputs = $this->dispatchToolCalls($response->toolCalls);
+            // Persist the turn's tool-call intent before executing any tool so
+            // a crash mid-turn resumes from the pending calls instead of
+            // calling the model again, and already-finished tools are kept.
+            $checkpoint->status = AgentRunCheckpoint::STATUS_RUNNING;
+            $checkpoint->pendingCalls = array_values($response->toolCalls);
+            $checkpoint->pendingOutputs = array_fill(0, count($checkpoint->pendingCalls), null);
+            $checkpoint->pendingRepeated = $repeated;
+            $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
+
+            $this->runPendingToolCalls($checkpoint, null, true, $checkpointStore, $runId, $lockToken);
 
             // Feed results back in the ORIGINAL call order, regardless of the
             // order in which parallel handlers completed, so tool_result ids
             // and the AgentResult trace stay aligned.
-            foreach ($response->toolCalls as $i => $call) {
-                $checkpoint->calls[] = $call;
-                $output = $this->compress($call->name, $outputs[$i]);
-                $checkpoint->results[] = $output;
-                $checkpoint->messages[] = Message::toolResult($call->id, $output);
-            }
+            $this->applyPendingResults($checkpoint);
 
             if ($repeated) {
-                return $this->finalizeStop($checkpoint, 'loop', $session, $checkpointStore, $runId);
+                return $this->finalizeStop($checkpoint, 'loop', $session, $checkpointStore, $runId, $lockToken);
             }
 
-            if ($checkpointStore !== null && $runId !== null) {
-                $checkpointStore->save($runId, $checkpoint);
-            }
+            $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
         }
 
-        return $this->finalizeStop($checkpoint, 'max_turns', $session, $checkpointStore, $runId);
+        return $this->finalizeStop($checkpoint, 'max_turns', $session, $checkpointStore, $runId, $lockToken);
     }
 
     private function finalizeStop(
@@ -414,7 +439,8 @@ final class AgentRunner
         string $stopReason,
         ?Session $session,
         ?CheckpointStore $checkpointStore,
-        ?string $runId
+        ?string $runId,
+        ?string $lockToken = null
     ): AgentResult {
         $result = new AgentResult(
             '',
@@ -427,7 +453,7 @@ final class AgentRunner
         );
         $this->persistSession($session, $result);
         if ($checkpointStore !== null && $runId !== null) {
-            $checkpointStore->delete($runId);
+            $checkpointStore->delete($runId, $lockToken);
         }
 
         if ((bool) ($this->options['throw_on_stop'] ?? false)) {
@@ -492,61 +518,178 @@ final class AgentRunner
     }
 
     /**
-     * @param list<ToolCall>       $calls
-     * @param array<string, mixed> $approvals
-     * @return list<string> outputs aligned with $calls
+     * Complete the pending tool calls of one turn.
+     *
+     * Calls whose slot in pendingOutputs is already filled are skipped
+     * (resume). The remaining calls are resolved through explicit approval
+     * decisions, the on_approval hook, or plain execution (when resuming a
+     * run that was interrupted mid-turn after approval already happened).
+     * Every produced output is compressed, written into the checkpoint and
+     * persisted immediately so a crash can resume without re-running tools.
+     *
+     * @param array<string, mixed>|null $approvalDecisions null unless resuming
+     *                                                   an awaiting_approval checkpoint
      */
-    private function applyDeferredApprovals(array $calls, array $approvals): array
-    {
-        /** @var array<int, string> $outputs */
-        $outputs = [];
-        /** @var array<int, ToolCall> $approved */
+    private function runPendingToolCalls(
+        AgentRunCheckpoint $checkpoint,
+        ?array $approvalDecisions,
+        bool $applyApprovalHook,
+        ?CheckpointStore $checkpointStore,
+        ?string $runId,
+        ?string $lockToken
+    ): void {
+        $calls = $checkpoint->pendingCalls;
+        if ($calls === []) {
+            return;
+        }
+
+        // Normalise the outputs array so every call has a slot.
+        if (count($checkpoint->pendingOutputs) !== count($calls)) {
+            $existing = $checkpoint->pendingOutputs;
+            $checkpoint->pendingOutputs = [];
+            foreach (array_keys($calls) as $i) {
+                $checkpoint->pendingOutputs[$i] = $existing[$i] ?? null;
+            }
+        }
+
+        $approval = $this->options['on_approval'] ?? null;
+        $hasHook = $applyApprovalHook && is_callable($approval);
+
+        /** @var array<int, ToolCall> $approved index => call */
         $approved = [];
 
         foreach ($calls as $i => $call) {
-            $hasDecision = array_key_exists($call->id, $approvals);
-            $decision = $hasDecision ? $approvals[$call->id] : false;
-            $allowed = false;
-            $reason = '';
-
-            if (! $hasDecision) {
-                $reason = 'no decision supplied';
-            } elseif (is_string($decision)) {
-                if ($decision === '') {
-                    $allowed = true;
-                } else {
-                    $reason = $decision;
-                }
-            } elseif ($decision === false) {
-                $reason = '';
-            } else {
-                // true / null / anything else follows the on_approval convention: allow
-                $allowed = true;
-            }
-
-            if ($allowed) {
-                $approved[$i] = $call;
+            if ($checkpoint->pendingOutputs[$i] !== null) {
                 continue;
             }
 
-            $outputs[$i] = ToolRegistry::error(sprintf(
-                'Tool "%s" was rejected by the approval policy%s.',
-                $call->name,
-                $reason !== '' ? ': '.$reason : ''
-            ));
+            if ($approvalDecisions !== null) {
+                $hasDecision = array_key_exists($call->id, $approvalDecisions);
+                $decision = $hasDecision ? $approvalDecisions[$call->id] : false;
+                $allowed = false;
+                $reason = '';
+
+                if (! $hasDecision) {
+                    $reason = 'no decision supplied';
+                } elseif (is_string($decision)) {
+                    if ($decision === '') {
+                        $allowed = true;
+                    } else {
+                        $reason = $decision;
+                    }
+                } elseif ($decision === false) {
+                    $reason = '';
+                } else {
+                    // true / null / anything else follows the on_approval convention: allow
+                    $allowed = true;
+                }
+
+                if ($allowed) {
+                    $approved[$i] = $call;
+                    continue;
+                }
+
+                $this->recordPendingOutput(
+                    $checkpoint,
+                    $i,
+                    ToolRegistry::error(sprintf(
+                        'Tool "%s" was rejected by the approval policy%s.',
+                        $call->name,
+                        $reason !== '' ? ': '.$reason : ''
+                    )),
+                    $checkpointStore,
+                    $runId,
+                    $lockToken
+                );
+                continue;
+            }
+
+            if ($hasHook && ! $this->isApproved($approval, $call)) {
+                $this->recordPendingOutput(
+                    $checkpoint,
+                    $i,
+                    ToolRegistry::error(sprintf(
+                        'Tool "%s" was rejected by the approval policy.',
+                        $call->name
+                    )),
+                    $checkpointStore,
+                    $runId,
+                    $lockToken
+                );
+                continue;
+            }
+
+            $approved[$i] = $call;
         }
 
-        if ($approved !== []) {
-            $results = $this->executeApprovedCalls(array_values($approved));
-            $index = 0;
-            foreach (array_keys($approved) as $originalIndex) {
-                $outputs[$originalIndex] = $results[$index++];
+        if ($approved === []) {
+            return;
+        }
+
+        $indexes = array_keys($approved);
+        $results = $this->executeApprovedCalls(
+            array_values($approved),
+            function (int $localIndex, string $rawOutput) use ($indexes, $checkpoint, $checkpointStore, $runId, $lockToken): void {
+                $this->recordPendingOutput(
+                    $checkpoint,
+                    $indexes[$localIndex],
+                    $rawOutput,
+                    $checkpointStore,
+                    $runId,
+                    $lockToken
+                );
+            }
+        );
+
+        // Safety net: if an executor somehow returned without triggering the
+        // progress callback, record the output now so the turn can complete.
+        foreach ($results as $localIndex => $rawOutput) {
+            $originalIndex = $indexes[$localIndex];
+            if ($checkpoint->pendingOutputs[$originalIndex] === null) {
+                $this->recordPendingOutput($checkpoint, $originalIndex, $rawOutput, $checkpointStore, $runId, $lockToken);
             }
         }
+    }
 
-        ksort($outputs);
+    private function recordPendingOutput(
+        AgentRunCheckpoint $checkpoint,
+        int $index,
+        string $rawOutput,
+        ?CheckpointStore $checkpointStore,
+        ?string $runId,
+        ?string $lockToken
+    ): void {
+        $call = $checkpoint->pendingCalls[$index];
+        $checkpoint->pendingOutputs[$index] = $this->compress($call->name, $rawOutput);
+        $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
+    }
 
-        return array_values($outputs);
+    /**
+     * Move the pending turn's outputs into the trace (calls/results/messages)
+     * and clear the pending fields. Order follows the model's call order.
+     */
+    private function applyPendingResults(AgentRunCheckpoint $checkpoint): void
+    {
+        foreach ($checkpoint->pendingCalls as $i => $call) {
+            $checkpoint->calls[] = $call;
+            $output = (string) ($checkpoint->pendingOutputs[$i] ?? '');
+            $checkpoint->results[] = $output;
+            $checkpoint->messages[] = Message::toolResult($call->id, $output);
+        }
+        $checkpoint->pendingCalls = [];
+        $checkpoint->pendingOutputs = [];
+        $checkpoint->pendingRepeated = false;
+    }
+
+    private function persistCheckpoint(
+        ?CheckpointStore $checkpointStore,
+        ?string $runId,
+        AgentRunCheckpoint $checkpoint,
+        ?string $lockToken
+    ): void {
+        if ($checkpointStore !== null && $runId !== null) {
+            $checkpointStore->save($runId, $checkpoint, $lockToken);
+        }
     }
 
     /**
@@ -582,62 +725,19 @@ final class AgentRunner
     }
 
     /**
-     * Execute a turn's tool calls, honouring the optional approval hook.
-     *
-     * Calls rejected by `on_approval` are never dispatched; their output is a
-     * JSON rejection payload so the model can react (ask the user, pick another
-     * tool, or explain). Approved calls run serial or parallel exactly as
-     * before. Outputs stay aligned with the input order either way.
-     *
-     * @param  list<ToolCall>  $toolCalls
-     * @return list<string> outputs aligned with the input calls
-     */
-    private function dispatchToolCalls(array $toolCalls): array
-    {
-        $approval = $this->options['on_approval'] ?? null;
-        $hasApproval = is_callable($approval);
-
-        /** @var array<int, string> $outputs */
-        $outputs = [];
-        /** @var array<int, ToolCall> $approved index => call */
-        $approved = [];
-
-        foreach ($toolCalls as $i => $call) {
-            if ($hasApproval && ! $this->isApproved($approval, $call)) {
-                $outputs[$i] = ToolRegistry::error(sprintf(
-                    'Tool "%s" was rejected by the approval policy.',
-                    $call->name
-                ));
-                continue;
-            }
-            $approved[$i] = $call;
-        }
-
-        if ($approved !== []) {
-            $results = $this->executeApprovedCalls(array_values($approved));
-            $index = 0;
-            foreach (array_keys($approved) as $originalIndex) {
-                $outputs[$originalIndex] = $results[$index++];
-            }
-        }
-
-        ksort($outputs);
-
-        return array_values($outputs);
-    }
-
-    /**
-     * @param list<ToolCall> $calls
+     * @param list<ToolCall>      $calls
+     * @param callable|null       $onProgress fn(int $index, string $rawOutput): void
+     *                                       called as each tool returns
      * @return list<string>
      */
-    private function executeApprovedCalls(array $calls): array
+    private function executeApprovedCalls(array $calls, ?callable $onProgress = null): array
     {
         $parallel = $this->executor instanceof AsyncToolExecutor
             && ($this->options['parallel_tools'] ?? true);
 
         return $parallel
-            ? $this->executeParallel($calls)
-            : $this->executeSerial($calls);
+            ? $this->executeParallel($calls, $onProgress)
+            : $this->executeSerial($calls, $onProgress);
     }
 
     /**
@@ -717,13 +817,18 @@ final class AgentRunner
 
     /**
      * @param  list<ToolCall>  $toolCalls
+     * @param  callable|null   $onProgress fn(int $index, string $rawOutput): void
      * @return list<string> outputs aligned with the input calls
      */
-    private function executeSerial(array $toolCalls): array
+    private function executeSerial(array $toolCalls, ?callable $onProgress = null): array
     {
         $outputs = [];
-        foreach ($toolCalls as $call) {
-            $outputs[] = $this->executor->execute($call->name, $call->argumentsArray());
+        foreach ($toolCalls as $index => $call) {
+            $output = $this->executor->execute($call->name, $call->argumentsArray());
+            $outputs[] = $output;
+            if ($onProgress !== null) {
+                $onProgress($index, $output);
+            }
         }
 
         return $outputs;
@@ -736,10 +841,17 @@ final class AgentRunner
      * converted to an error string, so one failing tool cannot abort the batch
      * or the agent loop. Results are returned at the original call indexes.
      *
+     * When $onProgress is given it fires as each promise settles (with the
+     * index into the original $toolCalls list), which lets the caller persist
+     * per-tool checkpoint progress during a parallel turn. Errors thrown by
+     * the callback are re-thrown after the batch settles instead of being
+     * swallowed as tool failures.
+     *
      * @param  list<ToolCall>  $toolCalls
+     * @param  callable|null   $onProgress fn(int $index, string $rawOutput): void
      * @return list<string> outputs aligned with the input calls
      */
-    private function executeParallel(array $toolCalls): array
+    private function executeParallel(array $toolCalls, ?callable $onProgress = null): array
     {
         /** @var AsyncToolExecutor $executor */
         $executor = $this->executor;
@@ -747,22 +859,53 @@ final class AgentRunner
         $chunks = $limit > 0 ? array_chunk($toolCalls, $limit) : [$toolCalls];
 
         $outputs = [];
+        $offset = 0;
         foreach ($chunks as $chunk) {
             $promises = [];
-            foreach ($chunk as $call) {
+            $progressError = null;
+            foreach ($chunk as $localIndex => $call) {
                 try {
                     // Executors written against v1 may return a Guzzle promise;
                     // adapt() normalises those and wraps plain return values.
-                    $promises[] = Promise::adapt($executor->executeAsync($call->name, $call->argumentsArray()));
+                    $promise = Promise::adapt($executor->executeAsync($call->name, $call->argumentsArray()));
                 } catch (\Throwable $e) {
                     // A synchronous throw from executeAsync is treated like a
                     // rejected call: keep the batch alive with an error result.
-                    $promises[] = Promise::value(ToolRegistry::error(sprintf(
+                    $promise = Promise::value(ToolRegistry::error(sprintf(
                         'Tool "%s" failed: %s',
                         $call->name,
                         $e->getMessage()
                     )));
                 }
+
+                if ($onProgress !== null) {
+                    $globalIndex = $offset + $localIndex;
+                    $promise = $promise->then(
+                        static function ($value) use ($onProgress, $globalIndex, &$progressError): string {
+                            $output = (string) $value;
+                            try {
+                                $onProgress($globalIndex, $output);
+                            } catch (\Throwable $e) {
+                                $progressError = $progressError ?? $e;
+                            }
+
+                            return $output;
+                        },
+                        static function ($reason) use ($onProgress, $globalIndex, &$progressError): string {
+                            $message = $reason instanceof \Throwable ? $reason->getMessage() : 'unknown error';
+                            $output = ToolRegistry::error($message);
+                            try {
+                                $onProgress($globalIndex, $output);
+                            } catch (\Throwable $e) {
+                                $progressError = $progressError ?? $e;
+                            }
+
+                            return $output;
+                        }
+                    );
+                }
+
+                $promises[] = $promise;
             }
 
             foreach (Promise::allSettled($promises)->wait() as $state) {
@@ -774,6 +917,12 @@ final class AgentRunner
                     $outputs[] = ToolRegistry::error($message);
                 }
             }
+
+            if ($progressError !== null) {
+                throw $progressError;
+            }
+
+            $offset += count($chunk);
         }
 
         return $outputs;

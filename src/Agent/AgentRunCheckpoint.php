@@ -51,12 +51,24 @@ final class AgentRunCheckpoint
     public bool $pendingRepeated;
 
     /**
+     * Compressed tool outputs already produced for the pending turn, aligned
+     * with $pendingCalls. A null slot marks a call that has not produced its
+     * output yet. Persisting this after every completed tool call lets a
+     * resumed run skip tools that already ran (and avoids repeating side
+     * effects) instead of restarting the whole turn.
+     *
+     * @var list<string|null>
+     */
+    public array $pendingOutputs;
+
+    /**
      * @param list<Message>        $messages
      * @param list<ToolCall>       $calls
      * @param list<string>         $results
      * @param array<string, int>   $callCounts
      * @param array{prompt_tokens: int, completion_tokens: int, total_tokens: int} $usage
      * @param list<ToolCall>       $pendingCalls
+     * @param list<string|null>    $pendingOutputs
      */
     public function __construct(
         array $messages = [],
@@ -67,7 +79,8 @@ final class AgentRunCheckpoint
         array $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'total_tokens' => 0],
         string $status = self::STATUS_RUNNING,
         array $pendingCalls = [],
-        bool $pendingRepeated = false
+        bool $pendingRepeated = false,
+        array $pendingOutputs = []
     ) {
         $this->messages = array_values($messages);
         $this->completedTurns = max(0, $completedTurns);
@@ -78,6 +91,12 @@ final class AgentRunCheckpoint
         $this->status = $status;
         $this->pendingCalls = array_values($pendingCalls);
         $this->pendingRepeated = $pendingRepeated;
+
+        $pendingOutputs = array_values($pendingOutputs);
+        if ($pendingOutputs === [] && $this->pendingCalls !== []) {
+            $pendingOutputs = array_fill(0, count($this->pendingCalls), null);
+        }
+        $this->pendingOutputs = $pendingOutputs;
     }
 
     public function isAwaitingApproval(): bool
@@ -91,7 +110,7 @@ final class AgentRunCheckpoint
     public function toArray(): array
     {
         return [
-            'schema_version' => 1,
+            'schema_version' => 2,
             'status' => $this->status,
             'completed_turns' => $this->completedTurns,
             'messages' => array_map(static function (Message $message): array {
@@ -103,6 +122,7 @@ final class AgentRunCheckpoint
             'usage' => $this->usage,
             'pending_calls' => self::encodeCalls($this->pendingCalls),
             'pending_repeated' => $this->pendingRepeated,
+            'pending_outputs' => array_values($this->pendingOutputs),
         ];
     }
 
@@ -144,6 +164,23 @@ final class AgentRunCheckpoint
             }
         }
 
+        $pendingCalls = self::decodeCalls(isset($data['pending_calls']) && is_array($data['pending_calls']) ? $data['pending_calls'] : []);
+        $pendingOutputs = [];
+        if (isset($data['pending_outputs']) && is_array($data['pending_outputs'])) {
+            foreach ($data['pending_outputs'] as $slot) {
+                if ($slot !== null && ! is_string($slot)) {
+                    throw new RelayException('Agent checkpoint contains a malformed pending tool output.');
+                }
+                $pendingOutputs[] = $slot;
+            }
+        }
+        if ($pendingOutputs === [] && $pendingCalls !== []) {
+            $pendingOutputs = array_fill(0, count($pendingCalls), null);
+        }
+        if (count($pendingOutputs) !== count($pendingCalls)) {
+            throw new RelayException('Agent checkpoint has misaligned pending tool outputs.');
+        }
+
         return new self(
             $messages,
             isset($data['completed_turns']) ? (int) $data['completed_turns'] : 0,
@@ -152,8 +189,9 @@ final class AgentRunCheckpoint
             $callCounts,
             $usage,
             $status,
-            self::decodeCalls(isset($data['pending_calls']) && is_array($data['pending_calls']) ? $data['pending_calls'] : []),
-            (bool) ($data['pending_repeated'] ?? false)
+            $pendingCalls,
+            (bool) ($data['pending_repeated'] ?? false),
+            $pendingOutputs
         );
     }
 

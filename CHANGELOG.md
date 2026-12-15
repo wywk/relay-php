@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-15
+
+### Added — Agent 检查点加固（工具调用级进度、运行租约、待审批索引、压缩与统计）
+
+- **工具调用级检查点**：`AgentRunCheckpoint` 新增 `pendingOutputs`（与 `pendingCalls` 对齐的已压缩工具输出，`null` 表示尚未产出；`schema_version` 升为 2，仍可读取 v1 并自动补 `null`）。模型返回工具调用后先落盘本轮待执行调用，`AgentRunner` 在**每个工具完成后立即压缩并保存进度**（串行逐调用；并行在 promise settle 回调中保存；`max_tool_concurrency` 分块之间天然有保存点），审批钩子拒绝的调用直接记为错误输出。一轮工具执行到一半崩溃/抛错时，`resumeRun()` 只补跑 `pendingOutputs` 仍为 `null` 的调用，**已完成工具不重跑（副作用不重复）、该轮模型不被重新请求**；`awaiting_approval` 恢复后执行获批工具同样按工具落进度，若首个工具产出前失败则保持 `awaiting_approval`（不丢失拒绝决策），在首个产出后转为 `running`，后续恢复无需再传 `$approvals`。结果仍等整轮工具全部完成后才按原序写入 `messages` / `calls` / `results`，避免半截轨迹。
+- **运行租约（并发写保护）**：`CheckpointStore` 新增 `acquire($runId, ?$owner)` / `refresh()` / `release()` / `lockingEnabled()` / `lockKey()` 与构造选项 `lock_ttl`（默认 90 秒，`0` 关闭）。`runResumable()` / `resumeRun()` / `resumeRunStreamed()` 自动获取租约、`save()` / `delete()` 携带 token 校验并续期、`finally` 释放；第二个 worker 在未过期租约存在时收到 `RelayException`，过期或被接管的 token 写入被拒绝（不覆盖新进度）。`CacheStore` 无原子 CAS，文档如实标注为尽力而为的互斥。
+- **待审批运行索引**：`CheckpointStore::pending()` 列出 `awaiting_approval` 的运行（`run_id` / `since` / `completed_turns` / `pending_calls`），`purgePending()` 清理过期或已不在等待审批的索引项；索引存于 `relay.agent.pending`，保存/删除检查点时自动维护，`pending()` 读列表时懒清理；损坏检查点保留在索引中不静默丢弃。
+- **压缩与统计**：`CheckpointStore` 构造第三参支持 `['compress' => true]`（JSON → gzip → base64，读取自动识别明文/压缩，zlib 不可用时回退明文）；新增 `stats($runId)`（status / completed_turns / messages / calls / bytes / compressed）与 `size($runId)`。
+- **测试与示例**：新增 `tests/CheckpointHardeningTest.php` 9 个用例 / 93 断言（串行与并行工具级恢复、审批恢复中途崩溃不重复执行也不重问、非延迟模式恢复时重新应用 `on_approval` 防绕过、待审批索引与懒清理/purge、压缩往返与损坏检测/统计、租约互斥/过期接管/陈旧 token 拒绝/禁用、Runner 繁忙拒绝与异常后释放、schema v2 与 v1 兼容及错位损坏检测）与 `examples/checkpoint-hardening.php`（离线）；`docs/checkpointing.md` 新增第 5 节并更新语义说明，`docs/agent.md`、中英 README 同步。全量 **648 tests / 2192 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.3.0] - 2026-12-15
 
 ### Added — MCP Phase 2（Streamable HTTP、动态工具刷新、resources / prompts）+ Agent 断点续跑 / 延迟审批 / 子 Agent

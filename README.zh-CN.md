@@ -233,7 +233,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Prompt 构造助手** — `Prompt::chat()` / `fewShot()` / `template()` 和链式 `Conversation` builder，替代手写 message 数组；只产出普通 DTO，不隐藏它们。
 - **Agent 工具循环** — `AgentRunner` 自动执行模型请求的工具并回填结果，跑到最终答案；`max_turns` + 规范化签名循环检测双护栏，工具异常自动回填不中断循环，每轮复用重试/降级/熔断。一轮内多个工具默认并发执行（handler 返回 Promise 时真并发），可配 `parallel_tools` / `max_tool_concurrency`。工具结果可按字符/token 预算裁剪（`max_result_chars` / `result_compressor`），危险工具经 `on_approval` 钩子审批（串行/并行均生效），工具 Schema 可用 `Tool::fromCallable()` 从函数签名自动生成。`runStreamed()` 把每轮文本实时推出，返回的 `AgentResult` 与 `run()` 一致。挂上 `Session`（`'session' => new Session($store, $id)`）即可把完整轨迹（含工具调用与工具结果消息）落到任意 `CacheStore`，新请求里重建 runner 自动续接；失败的运行不会改动已保存的历史。
 - **MCP 工具接入** — 内建 MCP 客户端（`Relay\Mcp\McpClient`），JSON-RPC 2.0：stdio 与 **Streamable HTTP**（JSON/SSE、`Mcp-Session-Id`、`MCP-Protocol-Version`）；懒握手 `initialize`、分页 `tools/list`、`tools/call`（`timeout` / `progress_token` / `on_progress`）、`resources/list` / `resources/read`、`prompts/list` / `prompts/get`、单请求超时、`close()` 回收子进程/会话。`McpToolBridge` 把 MCP 工具映射为 Relay `Tool` 一次注册到 `AgentRunner`（`prefix` / `only` / `exclude`）；`onNotification()` / `drainNotifications()` 捕获通知，`sync()` / `syncIfDirty()` 在 `notifications/tools/list_changed` 后增量同步工具集（配合 `before_turn` 每轮生效，AgentRunner 每轮重读工具定义）；`isError` 结果按工具异常回填给模型。零新增依赖。
-- **Agent 断点续跑与延迟审批** — `CheckpointStore`（任意 `CacheStore`）+ `runResumable()` / `resumeRun()` / `resumeRunStreamed()`：第一轮前与每轮完成后保存检查点，provider 异常或 worker 重启后从断点继续、不重放已完成轮次；`defer_approvals` 在工具执行前暂停，返回 `stopReason = awaiting_approval` 与 `pendingToolCalls`，`resumeRun($runId, ['call_id' => true|false|'拒绝原因'])` 应用决策（缺省按拒绝）；`max_turns` 与循环检测跨暂停累计。`Session` 仅在最终完成时落盘。
+- **Agent 断点续跑与延迟审批** — `CheckpointStore`（任意 `CacheStore`）+ `runResumable()` / `resumeRun()` / `resumeRunStreamed()`：第一轮前与每轮完成后保存检查点，provider 异常或 worker 重启后从断点继续、不重放已完成轮次；`defer_approvals` 在工具执行前暂停，返回 `stopReason = awaiting_approval` 与 `pendingToolCalls`，`resumeRun($runId, ['call_id' => true|false|'拒绝原因'])` 应用决策（缺省按拒绝）；`max_turns` 与循环检测跨暂停累计。`Session` 仅在最终完成时落盘。v2.4.0 起进度细化到每个工具调用（工具执行中途崩溃恢复时不重跑已完成的工具、副作用只发生一次）、自动运行租约防并发写、`pending()` 待审批运行索引、可选 gzip 压缩与 `stats()` 体积统计。
 - **子 Agent 作为工具** — `SubAgentTool` 把内层 `AgentRunner` 包成 `Tool`（参数 `prompt`）注册给外层，返回内层最终答案；内层非 answer 停止/异常转为外层工具错误回填；`max_depth`（默认 3）防递归；`on_result` 可观察内层 usage。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
@@ -331,6 +331,7 @@ composer test
 | `agent-session.php` | 离线：`Session` 跨 run 续聊——工具调用历史还原、system 不重复 |
 | `approval-flow.php` | 离线：延迟审批——`runResumable` 暂停 → 人工批准/拒绝 → `resumeRun` 完成 |
 | `subagent.php` | 离线：`SubAgentTool` 把内层 Agent 包成工具交给外层调用 |
+| `checkpoint-hardening.php` | 离线：工具级断点恢复（不重跑已完成工具）、运行租约拒并发、gzip 压缩与统计 |
 | `mcp-tools.php` | 离线：MCP stdio 客户端从真实子进程 server（`mcp-demo-server.php`）发现工具、注册到 Agent 并调用 |
 | `auto-trim.php` | 离线：400 `context_length_exceeded` → 自动裁剪历史并重试 → trace `context_trim` |
 | `response-cache.php` | 离线：第二次相同请求命中缓存（零调用/零 token），temperature=0.7 绕过缓存 |

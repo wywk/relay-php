@@ -328,6 +328,7 @@ $done = $agent->resumeRun('run:order-1', [
 ```
 
 - 检查点在第一轮模型调用前与每轮完成后保存；provider/worker 异常后 `resumeRun($runId)` 从断点继续，不重放已完成轮次；完成时删除检查点（并按需写回 `Session`）。
+- v2.4.0 起每个工具完成后立即落盘进度：一轮工具执行到一半崩溃，恢复时只补跑未完成的工具（副作用不重复），该轮模型也不会被重新请求；`runResumable`/`resumeRun` 自动加运行租约（`lock_ttl` 默认 90 秒），并发 worker 会被拒绝；`CheckpointStore::pending()` 列出待审批运行，`compress => true` 可 gzip 检查点，`stats()` 查看体积与状态。
 - `stopReason` 新增 `awaiting_approval`；`AgentResult::$pendingToolCalls` 列出待审批调用；未给决策的调用默认拒绝；`max_turns` / 循环检测跨暂停累计。
 - 完整语义与边界见 [checkpointing.md](./checkpointing.md)。
 
