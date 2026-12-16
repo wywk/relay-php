@@ -280,7 +280,7 @@ HTML);
         self::assertSame($loader, RelayFactory::documentLoader(['loader' => $loader]));
 
         $this->expectException(RelayException::class);
-        RelayFactory::documentLoader(['type' => 'pdf']);
+        RelayFactory::documentLoader(['type' => 'excel']);
     }
 
     // ------------------------------------------------------------------

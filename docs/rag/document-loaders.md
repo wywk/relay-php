@@ -7,10 +7,10 @@
 文件/目录 ──loader──> list<Document> ──splitter──> chunks ──embed──> 向量库
 ```
 
-全部零第三方依赖（纯 PHP 字符串处理）；loader 负责**按结构切**
-（标题层级 / HTML 块），splitter 只兜底处理超长段。
+Text / Markdown / HTML / Directory 四种加载器**零第三方依赖**（纯 PHP 字符串处理）；loader 负责**按结构切**
+（标题层级 / HTML 块），splitter 只兜底处理超长段。PDF / DOCX 由 v2.6.0 的可选依赖桥接提供。
 
-## 一、四种加载器
+## 一、加载器一览
 
 | 类型 | 类 | 输入 | 行为 |
 | --- | --- | --- | --- |
@@ -18,6 +18,8 @@
 | `markdown` | `MarkdownLoader` | 文件路径 | 按 ATX 标题（#..######）切分，front matter 并入 metadata |
 | `html` | `HtmlLoader` | 文件路径 | 剥 script/style/注释/标签，实体解码，`<title>` 进 metadata |
 | `directory` | `DirectoryLoader` | 目录路径 | 递归遍历，按扩展名分发到上面三种；未知扩展名跳过 |
+| `pdf` | `PdfLoader` | 文件路径 | 可选依赖桥接：按页拆 Document（`page` / `page_count`），自动选 smalot 或 pdftotext CLI |
+| `docx` | `DocxLoader` | 文件路径 | 可选依赖桥接：桥接 phpoffice/phpword，整篇输出纯文本 |
 
 MarkdownLoader 的分段元数据（检索结果可直接引用）：
 
@@ -96,16 +98,61 @@ category: 售后
 - 输出按 `source` + `section_index` 排序，入库顺序确定
 - 自定义扩展名映射时未列出的扩展名会被跳过（不是 fallback 到默认表）
 
-## 六、PDF / Word 怎么办
+## 六、PDF / Word（v2.6.0 可选依赖桥接）
 
-PHP 没有可靠的零依赖 PDF/DOCX 文本提取。推荐做法：
+PHP 没有内置可靠的 PDF/DOCX 文本提取，本包也不把解析库写成硬依赖。`PdfLoader` / `DocxLoader` 做**驱动桥接**，按可用性自动选择：
 
-1. 安装 `smalot/pdfparser`（PDF）或 `phpoffice/phpword`（DOCX）提取文本；
-2. 用 `TextLoader` 思路自己实现 `DocumentLoader` 契约（一个方法），
-   提取出的纯文本交给 `KnowledgeBase` 正常入库；
-3. 或者预先离线转成 Markdown/文本文件，交给本包的加载器。
+```bash
+# PDF：二选一（都装也可，优先级 smalot → pdftotext）
+composer require smalot/pdfparser      # 纯 PHP
+apt install poppler-utils              # 提供 pdftotext CLI
 
-> 契约很小：`load(string $source): list<Document>`。
+# DOCX
+composer require phpoffice/phpword
+```
+
+```php
+use Relay\Retrieval\PdfLoader;
+use Relay\Retrieval\DocxLoader;
+
+// 配置化最省事：工厂自动选可用驱动
+$pdfDocs  = RelayFactory::documentLoader(['type' => 'pdf', 'metadata' => ['category' => 'manual']])
+    ->load('/path/to/handbook.pdf');
+$docxDocs = RelayFactory::documentLoader(['type' => 'docx'])
+    ->load('/path/to/policy.docx');
+
+// 直接构造 / 指定驱动
+$pdf = new PdfLoader(['category' => 'manual'], [
+    'driver' => 'pdftotext',     // auto | smalot | pdftotext
+    'split_pages' => true,       // 默认 true：每页一个 Document
+    'pdftotext_bin' => 'pdftotext',
+    'timeout' => 30.0,
+]);
+$docx = new DocxLoader([], ['driver' => 'auto']);
+```
+
+**PdfLoader 行为**
+
+- **驱动链**：自定义 `extractor`（`fn(string $path): string|list<string>`）→ `smalot/pdfparser`（`Smalot\PdfParser\Parser::parseFile()->getPages()`）→ `pdftotext` CLI（`proc_open` 参数数组，不经过 shell；带超时与 stderr 错误信息）。
+- 三者都不可用时抛 `RelayException`，提示安装方式；`split_pages => true`（默认）时空白页跳过，每页 Document 带 `source`、`page`（1-based）、`page_count`；`split_pages => false` 合并成单个 Document。
+- **扫描件 / 图片型 PDF** 没有文本层 → 返回 `[]`（不做 OCR；需要先用 OCR 工具转成文本）。
+- 加密或损坏的 PDF 由驱动抛错，统一包装为 `RelayException`。
+
+**DocxLoader 行为**
+
+- **驱动链**：自定义 `extractor`（`fn(string $path): string`）→ `phpoffice/phpword`（`IOFactory::load()`），段落正常换行、表格行展平为 `单元格 | 单元格`，整篇输出为一个 Document（metadata 带 `source`）。
+- 未安装 PHPWord 时抛 `RelayException` 并提示 `composer require phpoffice/phpword`；空文档返回 `[]`。
+- 边界：页眉页脚、文本框、嵌入图片不做完整还原；需要按标题结构切分时，可自行用 extractor 产出 Markdown 后交给 `MarkdownLoader` / `RecursiveTextSplitter`。
+
+**DirectoryLoader 与 PDF/DOCX**：默认扩展名映射**保持不变**（避免没装依赖时整目录扫描失败）；需要扫描目录中的 PDF/DOCX 时显式配置：
+
+```php
+$loader = new DirectoryLoader([
+    'md' => 'markdown', 'txt' => 'text', 'pdf' => 'pdf', 'docx' => 'docx',
+]);
+```
+
+> 自定义解析器只需实现 `DocumentLoader` 的 `load(string $source): list<Document>`，或直接给 loader 传 `extractor`。
 
 ## 七、相关文档
 

@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.0] - 2026-12-16
+
+### Added — PDF / DOCX 可选依赖桥接 + OTLP/OpenTelemetry TraceSink
+
+- **新增 `Relay\Retrieval\PdfLoader`**（实现 `DocumentLoader`，不引入硬依赖）：驱动链「自定义 `extractor` callable → `smalot/pdfparser`（检测 `Smalot\PdfParser\Parser`）→ `pdftotext` CLI（poppler-utils，`proc_open` 参数数组不经 shell、`stream_select` 超时控制、stderr 错误信息）」，都不可用时抛 `RelayException` 并提示安装方式。默认 `split_pages => true`：空白页跳过，每页一个 Document，metadata 合并用户 metadata + `source`、`page`（1-based）、`page_count`；`split_pages => false` 合并为单 Document；string 结果按 `\f` 分页；`driver`（auto/smalot/pdftotext）、`pdftotext_bin`、`timeout`（默认 30s）可配；扫描件返回 `[]`（不做 OCR）。
+- **新增 `Relay\Retrieval\DocxLoader`**（实现 `DocumentLoader`）：桥接 `phpoffice/phpword`（`IOFactory::load()`）或自定义 `extractor`，把段落 / 列表 / 表格（`单元格 | 单元格`）展平成纯文本输出单个 Document（metadata 带 `source`）；空文档返回 `[]`；未装 PHPWord 抛明确异常提示 `composer require phpoffice/phpword`；`driver`（auto/phpword）可配。
+- **`RelayFactory::documentLoader()` 扩展**：新增 `type => 'pdf'`、`'docx' | 'word'`，透传上述 options；未知类型错误提示更新。`DirectoryLoader` 默认扩展名映射保持不变（避免没装依赖的环境整目录扫描失败），文档说明通过 `extensions` 显式开启 PDF/DOCX。`composer.json` 的 `suggest` 补 `smalot/pdfparser` / `phpoffice/phpword`（不新增 require）。
+- **`CallTrace` 新增 OTLP/W3C 风格 ID**：构造/`start()` 时生成 `traceId`（32 位 hex）与 `spanId`（16 位 hex），`ensureIds()` 幂等补齐，`toArray()` 追加 `trace_id` / `span_id`。
+- **新增 `Relay\Observability\OtlpTraceSink`**（实现 `TraceSink`，零新增依赖）：把每个结束的 `CallTrace` 转成标准 **OTLP/HTTP JSON** 请求 `POST <endpoint>/v1/traces`（endpoint 自动规范化，支持 base / `/v1` / `/v1/traces`），复用 `Relay\Http\Transport`（默认内建 cURL，可注入测试桩/自定义传输）。映射：resource attributes（`service.name`、`telemetry.sdk.name=relay-php`、`telemetry.sdk.language=php` + 自定义 `resource`）、scope `relay-php`、span `relay.<operation>`（kind INTERNAL，纳秒时间戳字符串，`status.code` ok=1 / failed=2 带 message）、span attributes（operation/status/chain/provider_used/model/finish_reason/total_ms/fell_back/failure_count/circuit_skip_count/error/usage.*，OTLP AnyValue 类型编码，intValue 字符串）、trace events → span events（`relay.<type>` + `relay.event.*` 属性）。`write()` 捕获全部异常记 PSR-3 `relay.trace_sink.error` 后返回（fail-open，默认 5 秒超时，非 2xx 也按失败记录）；公开 `toPayload(CallTrace)` 便于检查/批量转发。
+- **`RelayFactory::trace_sinks` 新增 `['type' => 'otlp', 'endpoint' => ..., 'service_name' => ..., 'headers' => [...], 'resource' => [...], 'timeout' => 5, 'client' => ?Transport]`**，与 jsonl/logger 一样支持 `'redact'` 包装；`config/relay.php` 与 docblock 同步。
+- **测试与示例**：新增 `tests/DocumentBridgeTest.php` 7 用例 / 52 断言（PDF 分页/合并/form-feed/空页/自定义 extractor 与校验/smalot 缺失提示/假 pdftotext 脚本成功与失败、DOCX extractor/空/校验/PHPWord 缺失提示、工厂构建）与 `tests/OtlpTraceSinkTest.php` 5 用例 / 85 断言（ID 生成、OTLP payload 结构与属性/事件映射、失败状态与 endpoint 规范化、异常吞掉并记日志/非 2xx、选项校验与工厂 config 端到端）；新增离线示例 `examples/pdf-docx.php`、`examples/otlp-trace.php`；新增文档 `docs/otlp.md`，更新 `docs/rag/document-loaders.md`、`docs/configuration.md`、`docs/observability.md`、`examples` 索引、中英 README、`config/relay.php`、`composer.json` suggest。全量 **669 tests / 2443 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.5.0] - 2026-12-15
 
 ### Added — RAG 生产化组件（RecursiveTextSplitter + QdrantVectorStore + PgVectorStore）

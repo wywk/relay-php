@@ -243,11 +243,16 @@ $retriever = $kb->retriever();    // 标准 Retriever，可套任何缓存层
 
 | 键 | 适用类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `type` | 全部 | `'text'` | `'text'` / `'markdown'` / `'html'` / `'directory'`（别名 `txt` `md` `dir`） |
+| `type` | 全部 | `'text'` | `'text'` / `'markdown'` / `'html'` / `'pdf'` / `'docx'` / `'directory'`（别名 `txt` `md` `word` `dir`） |
 | `metadata` | 全部 | `[]` | 合并进每个 Document 的元数据（如 `['category' => 'docs']`） |
 | `loader` | 全部 | — | 直接传 `DocumentLoader` 实例，其余键忽略 |
 | `recursive` | `directory` | `true` | 是否递归子目录 |
-| `extensions` | `directory` | `md/html/txt` | 扩展名 → type 映射，如 `['md' => 'markdown']`；未列出的扩展名跳过 |
+| `extensions` | `directory` | `md/html/txt` | 扩展名 → type 映射，如 `['md' => 'markdown', 'pdf' => 'pdf']`；未列出的扩展名跳过 |
+| `driver` | `pdf` / `docx` | `'auto'` | pdf: `auto`/`smalot`/`pdftotext`；docx: `auto`/`phpword` |
+| `split_pages` | `pdf` | `true` | true 每页一个 Document（带 `page`/`page_count`）；false 合并 |
+| `pdftotext_bin` | `pdf` | `'pdftotext'` | pdftotext CLI 路径或命令名 |
+| `timeout` | `pdf` | `30` | pdftotext CLI 超时秒数 |
+| `extractor` | `pdf` / `docx` | — | 自定义提取 callable，优先于 driver（测试或换其他解析库） |
 
 ```php
 $loader = RelayFactory::documentLoader(['type' => 'directory', 'metadata' => ['category' => 'faq']]);

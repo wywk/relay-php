@@ -27,6 +27,7 @@ use Relay\Middleware\RedactionMiddleware;
 use Relay\Middleware\PiiRules;
 use Relay\Observability\CostEstimator;
 use Relay\Observability\JsonlTraceSink;
+use Relay\Observability\OtlpTraceSink;
 use Relay\Observability\PsrLoggerTraceSink;
 use Relay\Observability\RedactingTraceSink;
 use Relay\Providers\AnthropicProvider;
@@ -38,10 +39,12 @@ use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\CharacterTextSplitter;
 use Relay\Retrieval\ClosureRetriever;
 use Relay\Retrieval\DirectoryLoader;
+use Relay\Retrieval\DocxLoader;
 use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
 use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
+use Relay\Retrieval\PdfLoader;
 use Relay\Retrieval\PgVectorStore;
 use Relay\Retrieval\QdrantVectorStore;
 use Relay\Retrieval\RecursiveTextSplitter;
@@ -94,6 +97,9 @@ use Relay\Retry\LinearRetryStrategy;
  *     'trace_sinks' => [                       // opt-in observability, fired on each finished CallTrace
  *         ['type' => 'jsonl', 'directory' => '/var/log/relay', 'prefix' => 'relay'],
  *         ['type' => 'logger', 'level' => 'info'],  // uses the logger above
+ *         ['type' => 'otlp', 'endpoint' => 'http://127.0.0.1:4318', 'service_name' => 'my-app',
+ *          'headers' => ['Authorization' => 'Bearer ...'], 'resource' => ['deployment.environment' => 'prod'],
+ *          'timeout' => 5],
  *         ['type' => 'jsonl', 'directory' => '...', 'redact' => true],  // mask PII before writing
  *         $traceSinkInstance,                    // any TraceSink
  *         fn($trace) => ...,                     // any callable(CallTrace)
@@ -246,7 +252,7 @@ final class RelayFactory
 
     /**
      * Build a trace sink from a TraceSink instance, a callable, or a config
-     * array. Config types: 'jsonl' (file), 'logger' (PSR-3).
+     * array. Config types: 'jsonl' (file), 'logger' (PSR-3), 'otlp' (OTLP/HTTP JSON).
      *
      * @param mixed $spec
      */
@@ -289,9 +295,29 @@ final class RelayFactory
                     $spec
                 );
             }
+            if ($type === 'otlp' || $type === 'otlp_http') {
+                if (! isset($spec['endpoint']) || ! is_string($spec['endpoint']) || trim($spec['endpoint']) === '') {
+                    throw new RelayException('Relay config error: otlp trace sink requires a non-empty "endpoint".');
+                }
+
+                return self::wrapTraceRedaction(
+                    self::sinkToCallable(new OtlpTraceSink(
+                        $spec['endpoint'],
+                        [
+                            'service_name' => isset($spec['service_name']) ? (string) $spec['service_name'] : 'relay',
+                            'resource' => isset($spec['resource']) && is_array($spec['resource']) ? $spec['resource'] : [],
+                            'headers' => isset($spec['headers']) && is_array($spec['headers']) ? $spec['headers'] : [],
+                            'timeout' => isset($spec['timeout']) ? (float) $spec['timeout'] : 5.0,
+                            'client' => $spec['client'] ?? null,
+                            'logger' => $logger,
+                        ]
+                    )),
+                    $spec
+                );
+            }
 
             throw new RelayException(sprintf(
-                'Relay config error: unknown trace sink type "%s" (expected "jsonl" or "logger").',
+                'Relay config error: unknown trace sink type "%s" (expected "jsonl", "logger" or "otlp").',
                 $type
             ));
         }
@@ -970,8 +996,11 @@ final class RelayFactory
      *
      * Config shape:
      * [
-     *     'type'       => 'text' | 'markdown' | 'html' | 'directory',  (default 'text')
+     *     'type'       => 'text' | 'markdown' | 'html' | 'directory' | 'pdf' | 'docx',  (default 'text')
      *     'metadata'   => ['category' => 'docs', ...],                  // merged into every document
+     *     // pdf: driver (auto|smalot|pdftotext), split_pages (true), extractor (callable),
+     *     //      pdftotext_bin ('pdftotext'), timeout (30.0)
+     *     // docx: driver (auto|phpword), extractor (callable)
      *     // directory only:
      *     'recursive'  => true,
      *     'extensions' => ['md' => 'markdown', 'txt' => 'text', ...],  // extension => type
@@ -999,6 +1028,23 @@ final class RelayFactory
                 return new MarkdownLoader($metadata);
             case 'html':
                 return new HtmlLoader($metadata);
+            case 'pdf':
+                return new PdfLoader(
+                    $metadata,
+                    array_intersect_key($config, array_flip([
+                        'driver',
+                        'split_pages',
+                        'extractor',
+                        'pdftotext_bin',
+                        'timeout',
+                    ]))
+                );
+            case 'docx':
+            case 'word':
+                return new DocxLoader(
+                    $metadata,
+                    array_intersect_key($config, array_flip(['driver', 'extractor']))
+                );
             case 'directory':
             case 'dir':
                 return new DirectoryLoader(
@@ -1011,7 +1057,7 @@ final class RelayFactory
                 );
             default:
                 throw new RelayException(sprintf(
-                    'Relay config error: unknown document loader type "%s" (expected text/markdown/html/directory).',
+                    'Relay config error: unknown document loader type "%s" (expected text/markdown/html/pdf/docx/directory).',
                     $type
                 ));
         }

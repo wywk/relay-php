@@ -216,7 +216,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
-- **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。sink 可套 `RedactingTraceSink`（或配置 `'redact' => true`），与出站中间件共用 `PiiRules` 一套规则做 PII 掩码。见[可观测性文档](./docs/observability.md)。
+- **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3 / v2.6.0 **OTLP/HTTP JSON**）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。`OtlpTraceSink` 把每次调用导出为标准 OpenTelemetry Span（重试/降级/熔断/缓存/超长裁剪变成 span events），直接对接 Collector / Jaeger / Tempo / Datadog；发送失败 fail-open 不影响请求。sink 可套 `RedactingTraceSink`（或配置 `'redact' => true`），与出站中间件共用 `PiiRules` 一套规则做 PII 掩码。见[可观测性文档](./docs/observability.md)。
 - **限流与预算护栏** — `Guard` 在每次尝试前后运行，因此拿得到 provider 名与真实 usage。`RateLimitGuard` 是客户端令牌桶（被节流的 provider 自动降级到下一个）；`BudgetGuard` 是基于同一套 `CostEstimator` 价格表的美元硬上限（`total` / `day` / `month`，按 UTC 归零），耗尽后中止整条链。两者都可共享 `CacheStore` 跨进程。见[护栏文档](./docs/guardrails.md)。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
@@ -238,7 +238,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
 - **更多向量库与切分器（v2.5.0）** — `QdrantVectorStore`（REST，经内建 HTTP 传输，自动建 collection、UUID id 映射）与 `PgVectorStore`（PostgreSQL + pgvector，PDO，懒建表、JSONB payload）；`RecursiveTextSplitter` 按段落 → 换行 → 句末标点递归切分并带 overlap，`knowledge_base` / `semantic_cache` 的 `vector_store` 与 `splitter` 配置已支持。
-- **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。
+- **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。v2.6.0 新增 **`PdfLoader` / `DocxLoader` 可选依赖桥接**：PDF 自动选 `smalot/pdfparser` 或 `pdftotext` CLI（按页拆 Document、带页码），DOCX 桥接 `phpoffice/phpword`；都不装也能通过自定义 `extractor` 接入任意解析器。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
 - **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
@@ -276,13 +276,14 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [推理内容解析](./docs/reasoning.md) — 推理文本与 token：`reasoning_content` / `thinking` 块、流式推理增量、统一 usage 指标
 - [请求级追踪](./docs/trace.md) — `CallTrace` 调用画像：重试、降级、熔断跳过、耗时、token 用量，可 JSON 序列化
 - [可观测性](./docs/observability.md) — Trace 落盘（JSONL / PSR-3）、落盘前 PII 脱敏、成本估算、按 provider 聚合指标
+- [OTLP / OpenTelemetry 导出](./docs/otlp.md) — `OtlpTraceSink`：OTLP/HTTP JSON Span、事件与属性映射、fail-open 语义
 - [Ollama 本地模型](./docs/ollama.md) — 零 key 本地闭环：`AI::ollama()`、bge-m3 向量化、全离线 RAG
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
 - [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答
 - [向量库与切分器](./docs/rag/vector-stores.md) — Qdrant / PgVector 存储与 RecursiveTextSplitter 递归切分
-- [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / 目录树 → 语义分段
+- [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / 目录树 / PDF / DOCX → 语义分段（PDF/DOCX 为可选依赖桥接）
 - [检索缓存](./docs/rag/retrieval-cache.md) — 查询归一化与结果缓存
 - [缓存接入统一指南](./docs/rag/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
 - [各框架接入指南](./docs/rag/framework-integration.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 端到端接入
@@ -316,6 +317,8 @@ composer test
 | `hybrid-search.php` | 离线：纯向量 vs 纯 BM25 vs RRF 融合对比（订单号命中） |
 | `rag-advanced.php` | 离线：查询改写 + 元数据过滤 + 引用面包屑 + 注入隔离 |
 | `document-loaders.php` | 离线：Markdown/HTML/TXT/目录加载，front matter 与祖先链元数据 |
+| `pdf-docx.php` | 离线：PDF 按页拆 / 合并、DOCX 文本加载（注入 extractor 演示；生产自动桥接 smalot/phpword/pdftotext） |
+| `otlp-trace.php` | 离线：`OtlpTraceSink` 生成的标准 OTLP/HTTP JSON span 预览（不联网） |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |
 | `chat-session.php` | 多轮对话：Conversation 记历史 + MessageWindow 裁剪 + 流式回复 |

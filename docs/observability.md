@@ -100,6 +100,22 @@ $ai->relay()->onTrace(new RedactingTraceSink(
 
 离线演示见 `examples/pii-redaction.php`。
 
+## 二·六、OTLP / OpenTelemetry 导出（v2.6.0）
+
+如果已有 OpenTelemetry Collector / Jaeger / Tempo / Datadog，可以直接把 trace 以标准 **OTLP/HTTP JSON** 导出（零新增依赖，复用内建 HTTP 传输）：
+
+```php
+use Relay\Observability\OtlpTraceSink;
+
+$relay->onTrace(new OtlpTraceSink('http://127.0.0.1:4318', [
+    'service_name' => 'my-app',
+    'headers' => ['Authorization' => 'Bearer <token>'],
+]));
+// 或配置： 'trace_sinks' => [['type' => 'otlp', 'endpoint' => 'http://127.0.0.1:4318']]
+```
+
+每个 `CallTrace` 导出为一个 `relay.<operation>` span，重试/降级/熔断/缓存/超长裁剪变成 span events，token 用量与耗时变成 attributes；发送失败只记 `relay.trace_sink.error` 日志，不影响业务请求。字段映射、超时与边界见 [otlp.md](./otlp.md)。
+
 ## 三、成本估算
 
 `CostEstimator` 把归一化的 `Usage` 换算成金额。**价格是数据不是逻辑**：内置表仅作示例，生产务必按厂商定价页替换或用自己的计费系统。
@@ -149,6 +165,7 @@ $snapshot = $meter->snapshot();
 | `onTrace` | `Relay::onTrace()` | 终端回调，可传 callable 或 TraceSink |
 | `JsonlTraceSink` | TraceSink | 按天分文件的 JSONL |
 | `PsrLoggerTraceSink` | TraceSink | PSR-3 结构化日志 |
+| `OtlpTraceSink` | TraceSink | OTLP/HTTP JSON 导出到 OpenTelemetry Collector / APM，见 [otlp.md](./otlp.md) |
 | `CostEstimator` | `estimate(model, usage, provider?)` | 注入价格表，零依赖 |
 | `UsageMeter` | TraceSink + `snapshot()` | 聚合指标，可换 CacheStore |
 | `PiiRules` | `commonRules()` / `piiRules()` / `redact()` | 脱敏规则单一来源，出站与落盘共用 |

@@ -21,6 +21,8 @@
         "hyperf/config": "Hyperf bridge (^2.2 || ^3.0): read config/autoload/relay.php for the Hyperf bindings",
         "hyperf/cache": "Hyperf bridge (^2.2 || ^3.0): HyperfCacheStore for the retrieval cache",
         "illuminate/support": "Laravel bridge (^7.0 || ^8.0 || ^9.0 || ^10.0 || ^11.0): RelayServiceProvider + RelayFacade",
+        "smalot/pdfparser": "Optional: PDF text extraction for PdfLoader (pure PHP). Without it Relay falls back to the pdftotext CLI (poppler-utils) when available.",
+        "phpoffice/phpword": "Optional: DOCX text extraction for DocxLoader.",
         "symfony/http-kernel": "Symfony bridge (^5.4 || ^6.0 || ^7.0): RelayBundle",
         "symfony/dependency-injection": "Symfony bridge (^5.4 || ^6.0 || ^7.0): RelayExtension",
         "symfony/config": "Symfony config validation (^5.4 || ^6.0 || ^7.0)"

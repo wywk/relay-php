@@ -119,6 +119,9 @@ return [
     // 'trace_sinks' => [
     //     ['type' => 'jsonl', 'directory' => storage_path('logs/relay'), 'prefix' => 'relay'],
     //     ['type' => 'logger', 'level' => 'info'],   // uses the 'logger' above
+    //     // OTLP/HTTP JSON export (OpenTelemetry Collector / Jaeger / Tempo / Datadog):
+    //     // ['type' => 'otlp', 'endpoint' => 'http://127.0.0.1:4318', 'service_name' => 'my-app',
+    //     //  'headers' => ['Authorization' => 'Bearer ...'], 'timeout' => 5],
     //     // or any Relay\Contracts\TraceSink instance / callable(CallTrace)
     //
     //     // Optional PII redaction before the trace is written: true = the

@@ -25,7 +25,13 @@ use Relay\Exceptions\ThrottledException;
 final class CallTrace
 {
     /** @var string "chat" | "stream" | "chat_json" */
-    public string $operation;
+    public string $operation = '';
+
+    /** @var string 32-char lowercase hex trace id (OTLP/W3C style) */
+    public string $traceId = '';
+
+    /** @var string 16-char lowercase hex span id (OTLP/W3C style) */
+    public string $spanId = '';
 
     /** @var list<string> provider chain as requested (before skipping) */
     public array $chain = [];
@@ -67,6 +73,25 @@ final class CallTrace
      */
     public array $events = [];
 
+    public function __construct()
+    {
+        $this->ensureIds();
+    }
+
+    /**
+     * Populate traceId/spanId if they are still empty (e.g. a trace built
+     * manually without start()). Idempotent.
+     */
+    public function ensureIds(): void
+    {
+        if ($this->traceId === '') {
+            $this->traceId = bin2hex(random_bytes(16));
+        }
+        if ($this->spanId === '') {
+            $this->spanId = bin2hex(random_bytes(8));
+        }
+    }
+
     /**
      * Mark the start of a gateway call. Called internally by Relay.
      *
@@ -74,6 +99,7 @@ final class CallTrace
      */
     public function start(string $operation, array $chain): void
     {
+        $this->ensureIds();
         $this->operation = $operation;
         $this->chain = array_values($chain);
         $this->startedAt = microtime(true);
@@ -347,6 +373,8 @@ final class CallTrace
     {
         return [
             'operation' => $this->operation,
+            'trace_id' => $this->traceId,
+            'span_id' => $this->spanId,
             'chain' => $this->chain,
             'status' => $this->status,
             'error' => $this->error,

@@ -222,7 +222,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Zero-key local loop (Ollama)** — `AI::ollama()` / `RelayFactory::ollama()` run chat with no API key; `OllamaEmbedder` handles both native `/api/embed` and OpenAI-compatible `/v1/embeddings`, so generation + vectorization + RAG stay fully offline and free. See [Ollama](./docs/ollama.md).
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
-- **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. Sinks can be wrapped with `RedactingTraceSink` (or `'redact' => true`) to mask PII using the same `PiiRules` as the outbound middleware. See [observability](./docs/observability.md).
+- **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3 / since v2.6.0 **OTLP/HTTP JSON**), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. `OtlpTraceSink` exports each call as a standard OpenTelemetry span (retries / fallbacks / circuit skips / cache hits / trims become span events) for Collector / Jaeger / Tempo / Datadog, fail-open; `toPayload()` returns the JSON body for inspection or custom forwarding. Sinks can be wrapped with `RedactingTraceSink` (or `'redact' => true`) to mask PII using the same `PiiRules` as the outbound middleware. See [observability](./docs/observability.md).
 - **Rate limiting & budget guards** — `Guard` runs before and after every attempt, so it sees the provider name and the real usage. `RateLimitGuard` is a client-side token bucket (a throttled provider falls through to the next one); `BudgetGuard` is a hard USD ceiling computed from the same `CostEstimator` price table (`total` / `day` / `month`, UTC rollover) that aborts the whole chain once exhausted. Both can share a `CacheStore` across workers. See [guardrails](./docs/guardrails.md).
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream. Optionally persist its state to any `CacheStore` (Redis / Laravel / …) so the circuit survives PHP-FPM's per-request rebuild; `max_retry_after_ms` clamps absurd 429 hints. See [reliability](./docs/reliability.md).
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
@@ -244,7 +244,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Prompt caching** — unified across three protocols: OpenAI/DeepSeek auto-caching needs zero config, Anthropic gets a `cache_control` breakpoint via `Message::cachedSystem()` (JSON-schema instructions are appended outside the breakpoint); `Usage::cachedTokens` / `cacheWriteTokens` normalize cache-hit and cache-write metrics, billed at roughly 1/10 the input price for long system prompts + RAG context.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Context packing adds exact deduplication, optional near-duplicate/diversity control, Unicode-safe source truncation, token budgeting and empty-evidence refusal; re-ingesting shorter documents removes stale chunks. Zero new dependencies; the existing caches stack on top.
 - **More vector stores & splitters (v2.5.0)** — `QdrantVectorStore` (REST via the built-in HTTP transport: lazy collection creation, deterministic UUID id mapping, delete/clear) and `PgVectorStore` (PostgreSQL + pgvector via PDO: lazy table creation, JSONB payloads, cosine `<=>` search); `RecursiveTextSplitter` splits paragraphs → lines → sentence punctuation with overlap. Both are wired into the `vector_store` / `splitter` config of `knowledge_base` and `semantic_cache`.
-- **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency.
+- **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency. v2.6.0 adds **optional-bridge `PdfLoader` / `DocxLoader`**: PDF picks `smalot/pdfparser` or the `pdftotext` CLI automatically (page-split Documents with page numbers), DOCX bridges to `phpoffice/phpword`; neither requires a hard dependency and both accept a custom `extractor` callable.
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
 - **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere.
 - **Semantic cache** — embed the query, reuse near-duplicate retrieval results from a vector store above a similarity threshold; Milvus REST v2 backend (auto-create collection) or zero-dependency in-memory store; options-isolated, TTL, stats, graceful degradation.
@@ -284,13 +284,14 @@ All guides are in Chinese; code samples are language-neutral.
 - [Reasoning](./docs/reasoning.md) — reasoning content & tokens: `reasoning_content` / `thinking` blocks, streamed reasoning deltas, unified usage metrics
 - [Request trace](./docs/trace.md) — per-call `CallTrace`: retries, fallbacks, circuit skips, durations, token usage as a JSON-serializable timeline
 - [Observability](./docs/observability.md) — trace sinks (JSONL / PSR-3), PII redaction before writing, cost estimation, per-provider metrics
+- [OTLP / OpenTelemetry export](./docs/otlp.md) — `OtlpTraceSink`: OTLP/HTTP JSON spans, event/attribute mapping, fail-open semantics
 - [Ollama (local)](./docs/ollama.md) — zero-key local loop: `AI::ollama()`, bge-m3 embeddings, fully offline RAG
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
 
 - [Knowledge base](./docs/rag/knowledge-base.md) — documents → chunks → vectors → grounded answers
 - [Vector stores & splitters](./docs/rag/vector-stores.md) — Qdrant / PgVector stores and the recursive splitter
-- [Document loaders](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / directory trees → semantic sections
+- [Document loaders](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / directory trees / PDF / DOCX → semantic sections (PDF & DOCX via optional bridge)
 - [Retrieval cache](./docs/rag/retrieval-cache.md) — query normalization + result caching
 - [Cache integrations](./docs/rag/cache-integrations.md) — one `store` entry for Redis / Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Framework integration](./docs/rag/framework-integration.md) — end-to-end wiring for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
@@ -322,6 +323,8 @@ the environment; `context-trimming.php` is fully offline:
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
 | `rag-production.php` | Offline: `RecursiveTextSplitter` + knowledge-base search (swappable for Qdrant / PgVector) |
 | `document-loaders.php` | Offline: Markdown/HTML/TXT/directory loading, front matter and ancestor-path metadata |
+| `pdf-docx.php` | Offline: `PdfLoader` page-split / merge and `DocxLoader` (injected extractors; production bridges to smalot/phpword/pdftotext) |
+| `otlp-trace.php` | Offline: preview the OTLP/HTTP JSON span produced by `OtlpTraceSink` (no network) |
 | `basic.php` | Minimal chat with retry + fallback chain |
 | `streaming.php` | SSE streaming deltas |
 | `chat-session.php` | Multi-turn chat: Conversation history + MessageWindow trimming + streaming replies |
