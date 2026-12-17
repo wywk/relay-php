@@ -130,6 +130,8 @@ new Evaluator($ai, [
 
 **判定规则**：用例通过 = 无错误且所有断言通过；`score` = 通过断言数 / 断言总数（无断言且无错误时为 `1.0`）。错误用例（provider 抛错、json 校验失败等）`score = 0`，其断言记为 `not evaluated: <错误>`。
 
+**错误信息带根因链**：用例 `error` 会把异常的 `getPrevious()` 链展开成 `<顶层消息> (caused by: <根因>; ...)`（最多 4 层、单条截断 400 字符、重复消息去重）。Relay 会把 provider 失败包装成 `All providers failed...`——有了根因链，报告中能直接看到真实原因，例如 strict JSON Schema 缺少 `additionalProperties: false` 导致的 400 `Invalid schema for response_format ...`。
+
 ## 5. 报告结构与指标
 
 `EvalReport` 提供 `total()` / `passed()` / `failed()` / `errors()` / `passRate()` / `scoreAvg()` / `find($id)`，以及：

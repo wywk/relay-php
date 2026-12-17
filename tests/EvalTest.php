@@ -402,16 +402,80 @@ final class EvalTest extends TestCase
         $result = $report->find('e1');
         self::assertNotNull($result);
         self::assertFalse($result->passed);
-        self::assertSame('All providers failed.', $result->error);
+        self::assertSame('All providers failed. (caused by: boom)', $result->error);
         self::assertSame(0.0, $result->score);
-        self::assertSame('not evaluated: All providers failed.', $result->checks[0]['detail']);
+        self::assertSame('not evaluated: All providers failed. (caused by: boom)', $result->checks[0]['detail']);
         self::assertSame(1, $report->errors());
         self::assertStringContainsString('## Failures', $report->toMarkdown());
-        self::assertStringContainsString('Error: All providers failed.', $report->toMarkdown());
+        self::assertStringContainsString('Error: All providers failed. (caused by: boom)', $report->toMarkdown());
 
         $this->expectException(RelayException::class);
         $this->expectExceptionMessage('All providers failed.');
         (new Evaluator($this->ai($provider), ['continue_on_error' => false]))->run($suite);
+    }
+
+    public function testErrorMessageIncludesRootCauseChain(): void
+    {
+        $suite = new EvalSuite('errors-chain', [
+            new EvalCase('chain', 'q', [EvalChecks::contains('x')], [
+                'mode' => 'custom',
+                'runner' => static function (): string {
+                    throw new \RuntimeException(
+                        'outer',
+                        0,
+                        new \RuntimeException('inner', 0, new \LogicException('root'))
+                    );
+                },
+            ]),
+            new EvalCase('dup', 'q', [], [
+                'mode' => 'custom',
+                'runner' => static function (): string {
+                    throw new \RuntimeException('same', 0, new \RuntimeException('same'));
+                },
+            ]),
+            new EvalCase('empty', 'q', [], [
+                'mode' => 'custom',
+                'runner' => static function (): string {
+                    throw new \RuntimeException('', 0, new \RuntimeException('real cause'));
+                },
+            ]),
+            new EvalCase('long', 'q', [], [
+                'mode' => 'custom',
+                'runner' => static function (): string {
+                    throw new \RuntimeException(str_repeat('x', 500));
+                },
+            ]),
+        ]);
+
+        $report = (new Evaluator($this->ai(new EvalFakeProvider(static function (): ChatResponse {
+            return new ChatResponse('unused', 'gpt-4o-mini');
+        }))))->run($suite);
+
+        self::assertSame('outer (caused by: inner; root)', $report->find('chain')->error);
+        self::assertSame('same', $report->find('dup')->error);
+        self::assertSame('real cause', $report->find('empty')->error);
+        $long = (string) $report->find('long')->error;
+        self::assertSame(400, strlen($long));
+        self::assertStringEndsWith('...', $long);
+
+        // Relay wraps provider exceptions; the chain must still surface the
+        // provider's real message (e.g. chatJson hiding a 400 schema error).
+        $provider = new EvalFakeProvider(static function (): ChatResponse {
+            throw new \RuntimeException('Invalid schema for response_format');
+        });
+        $wrapped = (new Evaluator($this->ai($provider)))->run(new EvalSuite('wrapped', [
+            new EvalCase('w', 'q', [EvalChecks::contains('x')]),
+        ]));
+        $result = $wrapped->find('w');
+        self::assertNotNull($result);
+        self::assertSame(
+            'All providers failed. (caused by: Invalid schema for response_format)',
+            $result->error
+        );
+        self::assertSame(
+            'not evaluated: All providers failed. (caused by: Invalid schema for response_format)',
+            $result->checks[0]['detail']
+        );
     }
 
     public function testSuiteDefaultsAreOverriddenByCaseOptions(): void

@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.11.1] - 2026-12-17
+
+### Fixed — 评测报告错误信息透传根因
+
+- `Evaluator` 记录用例错误时展开异常的 `getPrevious()` 链：格式 `<顶层消息> (caused by: <根因>; ...)`（最多 4 层、单条消息超过 400 字符截断、重复与空消息跳过）；`checks` 的 `not evaluated: <错误>` 明细同步带上根因。修复真实环境中 `Relay::chatJson()` 等包装异常（`All providers failed to produce schema-valid JSON.`）导致评测报告看不到 provider 真实报错的问题——例如 OpenAI strict JSON Schema 缺少 `additionalProperties: false` 时网关返回的 400 `Invalid schema for response_format ...`。
+- 新增 `tests/EvalTest.php::testErrorMessageIncludesRootCauseChain`（多级 previous 链、重复消息去重、空消息跳过、超长截断、Relay 包装 provider 异常场景），并同步更新 `testProviderErrorsAreRecordedOrRethrown` 的期望消息与 `docs/evaluation.md` 的错误语义说明。全量 **754 tests / 3190 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.11.0] - 2026-12-17
 
 ### Added — 评测回归工具（`Relay\Evaluation`）

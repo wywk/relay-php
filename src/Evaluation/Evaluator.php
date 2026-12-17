@@ -142,7 +142,7 @@ final class Evaluator
                 throw $e;
             }
             $output = new EvalOutput($case->input, $mode, [
-                'error' => $e->getMessage(),
+                'error' => self::describeError($e),
                 'model' => isset($options['model']) && is_string($options['model']) ? $options['model'] : null,
             ]);
         }
@@ -411,5 +411,42 @@ final class Evaluator
         }
 
         return new EvalOutput($case->input, 'custom', $value);
+    }
+
+    /**
+     * Flatten an exception and its previous chain into the string stored on
+     * the case result. Relay wraps provider failures (e.g. chatJson turns a
+     * 400 "invalid schema" into "All providers failed to produce
+     * schema-valid JSON"), so without the chain the root cause is invisible
+     * in the report. Duplicate and empty messages are skipped; each cause is
+     * capped at 400 chars and the chain at four levels.
+     */
+    private static function describeError(\Throwable $e): string
+    {
+        $messages = [];
+        $seen = [];
+        $current = $e;
+        $depth = 0;
+
+        while ($current !== null && $depth < 5) {
+            $message = trim($current->getMessage());
+            if ($message !== '' && ! isset($seen[$message])) {
+                if (strlen($message) > 400) {
+                    $message = substr($message, 0, 397).'...';
+                }
+                $messages[] = $message;
+                $seen[$message] = true;
+            }
+            $current = $current->getPrevious();
+            $depth++;
+        }
+
+        if ($messages === []) {
+            return get_class($e);
+        }
+
+        $head = array_shift($messages);
+
+        return $messages === [] ? $head : $head.' (caused by: '.implode('; ', $messages).')';
     }
 }
