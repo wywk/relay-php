@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.11.0] - 2026-12-17
+
+### Added — 评测回归工具（`Relay\Evaluation`）
+
+- **新增 `Relay\Evaluation` 模块**（零新增依赖、全部追加式 API）：
+  - `EvalSuite`（具名用例集 + 套件级默认选项 + `add()` / `filterByTags()`）、`EvalCase`（`id` / `input` / `checks` / `options`：`mode` / `system` / `model` / `temperature` / `tags` / `schema` / `json_repair` / `retrieval_options` / `context_options` / `agent` / `tools` / `runner`）。
+  - `EvalCheck` + `EvalChecks` 断言工厂：`contains` / `containsAny` / `notContains` / `regex` / `equals` / `schema`（复用 `StructuredOutput::validate()`）/ `jsonPath`（点号路径存在或值相等，数值宽松比较）/ `sourcesContain`（`source` / `id` / `title` / `name` / `uri`，大小写不敏感）/ `toolsUsed` / `toolsNotUsed` / `custom($name, $fn)`；断言名由参数生成用于跨运行聚合，断言内异常记为失败（`check threw: ...`）。
+  - `Evaluator`：五种模式——`text`（`AI::askWithTrace()`）、`json`（`Relay::chatJson()` + 同一 `CallTrace`，强制要求 `schema`）、`rag`（`AI::answerWithContext()` + trace）、`agent`（`AI::agent()`，支持 `tools` 钩子注册真实工具）、`custom`（返回字符串或输出字段数组）；选项 `mode` / `system` / `model` / `temperature`（默认 `0.0`；`null` 用 provider 默认）/ `pricing`（`CostEstimator` 实例或价格表）/ `clock`（测试时钟）/ `continue_on_error`（默认 true：provider 异常记为失败用例；false 直接抛出）；合并顺序 Evaluator 默认 ← suite ← case；用例通过 = 无错误且全部断言通过，`score` = 通过断言数 / 断言总数。
+  - `EvalCaseResult` / `EvalOutput`：`traceSummary()` 从 `CallTrace` 事件统计重试 / 降级 / 缓存命中 / 超长裁剪 / 熔断跳过；成本走 `CostEstimator`（USD），`usage` 取真实 token。
+  - `EvalReport`：`summary()`（通过率、平均分、延迟 avg/p50/p95（最近秩百分位）、成本、token、trace 计数、逐断言通过率、tag 分组）、`toArray()` / `toJson()`（保留浮点小数位）/ `toMarkdown()`（总览 + 断言 + tag + 用例 + 失败详情）/ `fromArray()` / `fromJson()`（基线读取，字段缺失容错）/ `find()`；`compare(EvalReport $baseline)` 返回 `pass_rate_delta` / `score_avg_delta` / `cost_delta`（单例平均成本）/ `p95_latency_delta`（以上均只按**共同用例**计算）、`regressions` / `improvements` / `unchanged` / `new_cases` / `removed_cases`、`regressed_checks`（用例级 + 断言级退化，附失败原因）/ `fixed_checks`、`has_regressions`。
+- **`AI` 追加式改动**：`answerWithContext` / `askWithContext` / `answerWithRetriever` / `askWithRetriever` 末尾新增可选参数 `?CallTrace $trace = null`，传入时生成调用走 `Relay::chat(..., $trace)`，使 `rag` 模式也能统计 usage / 降级 / 裁剪；不传行为不变。
+- **CLI `tools/eval.php`**（`composer eval` 别名）：`php tools/eval.php suite.php [--baseline=report.json] [--json=out.json] [--markdown=out.md] [--tag=faq[,json]] [--quiet] [--help]`；suite 文件返回 `['ai' => AI, 'suite' => EvalSuite, 'evaluator' => ?array]`；退出码 `0` 全通过且无回归、`1` 用法/配置/IO 错误、`2` 有用例失败或出错、`3` 相对基线存在回归；带 `--baseline` 时在输出附 `## Baseline comparison`。
+- **测试与示例**：新增 `tests/EvalTest.php`（18 用例 / 210 断言：text/json/rag/agent/custom 五模式端到端、全部断言工厂与失败明细、数值类型与成本延迟、trace 计数、tags 过滤与分组、错误记录与 `continue_on_error=false` 重抛、套件默认值与用例覆盖、报告序列化往返与 Markdown、基线对比（回归/改进/新增/移除/断言级）、最近秩百分位、参数校验、CLI 退出码 0/2/3 与各用法错误）及 `tests/fixtures/eval-suite.php`；新增离线示例 `examples/eval-regression.php`（脚本化模型 + 五种模式 + 模拟回归对比）；新增 `docs/evaluation.md`，更新中英 README、`composer.json`（`eval` 脚本）、`CHANGELOG.md`。全量 **753 tests / 3182 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.10.0] - 2026-12-17
 
 ### Added — 异步审批队列 + 多 Agent 编排

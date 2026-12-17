@@ -533,7 +533,8 @@ final class AI
         ?string $system = null,
         ?string $model = null,
         array $retrievalOptions = [],
-        array $contextOptions = []
+        array $contextOptions = [],
+        ?CallTrace $trace = null
     ): array {
         if ($this->retriever === null && $this->knowledgeBase === null) {
             throw new RelayException(
@@ -549,7 +550,8 @@ final class AI
             $system,
             $model,
             $retrievalOptions,
-            $contextOptions
+            $contextOptions,
+            $trace
         );
     }
 
@@ -561,9 +563,10 @@ final class AI
         ?string $system = null,
         ?string $model = null,
         array $retrievalOptions = [],
-        array $contextOptions = []
+        array $contextOptions = [],
+        ?CallTrace $trace = null
     ): string {
-        return $this->answerWithContext($question, $system, $model, $retrievalOptions, $contextOptions)['answer'];
+        return $this->answerWithContext($question, $system, $model, $retrievalOptions, $contextOptions, $trace)['answer'];
     }
 
     /**
@@ -578,7 +581,8 @@ final class AI
         ?string $system = null,
         ?string $model = null,
         array $retrievalOptions = [],
-        array $contextOptions = []
+        array $contextOptions = [],
+        ?CallTrace $trace = null
     ): array {
         $sources = $retriever->retrieve($question, $retrievalOptions);
         $formatted = self::formatContext($sources, $contextOptions);
@@ -601,8 +605,13 @@ final class AI
             isset($contextOptions['locale']) ? (string) $contextOptions['locale'] : 'zh'
         );
 
+        $request = $this->request($prompt, $system, $model);
+        $answer = $trace !== null
+            ? $this->relay->chat($this->chain, $request, $trace)->content
+            : $this->send($request)->content;
+
         return [
-            'answer' => $this->ask($prompt, $system, $model),
+            'answer' => $answer,
             'sources' => $keptSources,
         ];
     }
@@ -613,9 +622,10 @@ final class AI
         ?string $system = null,
         ?string $model = null,
         array $retrievalOptions = [],
-        array $contextOptions = []
+        array $contextOptions = [],
+        ?CallTrace $trace = null
     ): string {
-        return $this->answerWithRetriever($question, $retriever, $system, $model, $retrievalOptions, $contextOptions)['answer'];
+        return $this->answerWithRetriever($question, $retriever, $system, $model, $retrievalOptions, $contextOptions, $trace)['answer'];
     }
 
     /**

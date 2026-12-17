@@ -223,6 +223,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
 - **Observability** — `onTrace` terminal hook + pluggable `TraceSink`s (daily JSONL files / PSR-3 / since v2.6.0 **OTLP/HTTP JSON**), `CostEstimator` (injectable price table, protocol-aware cache billing) and `UsageMeter` (per provider/model calls, tokens, fallbacks, p50/p95) — all opt-in and zero-dependency. `OtlpTraceSink` exports each call as a standard OpenTelemetry span (retries / fallbacks / circuit skips / cache hits / trims become span events) for Collector / Jaeger / Tempo / Datadog, fail-open; `toPayload()` returns the JSON body for inspection or custom forwarding. Sinks can be wrapped with `RedactingTraceSink` (or `'redact' => true`) to mask PII using the same `PiiRules` as the outbound middleware. See [observability](./docs/observability.md).
+- **Evaluation & regression (v2.11.0)** — `Relay\Evaluation`: run a fixed case suite through `text` / `json` / `rag` / `agent` / `custom` chains with built-in `contains` / `containsAny` / `notContains` / `regex` / `equals` / `schema` / `jsonPath` / `sourcesContain` / `toolsUsed` / `toolsNotUsed` assertions plus `custom()` callbacks; reports pass rate, per-check rates, tag groups, cost (`CostEstimator`), p50/p95 latency, tokens and trace retry/fallback/cache-hit counters; `compare()` diffs against a baseline over common cases and flags both case-level and check-level regressions; `tools/eval.php` writes JSON/Markdown reports, supports `--baseline` and exits 0/1/2/3 so it drops straight into CI. Zero new dependencies. See [evaluation](./docs/evaluation.md).
 - **Rate limiting & budget guards** — `Guard` runs before and after every attempt, so it sees the provider name and the real usage. `RateLimitGuard` is a client-side token bucket (a throttled provider falls through to the next one); `BudgetGuard` is a hard USD ceiling computed from the same `CostEstimator` price table (`total` / `day` / `month`, UTC rollover) that aborts the whole chain once exhausted. Both can share a `CacheStore` across workers. See [guardrails](./docs/guardrails.md).
 - **Circuit breaker (optional)** — a failing provider is removed automatically after a failure threshold, and probed back after a cooldown, so requests stop waiting on retries against a dead upstream. Optionally persist its state to any `CacheStore` (Redis / Laravel / …) so the circuit survives PHP-FPM's per-request rebuild; `max_retry_after_ms` clamps absurd 429 hints. See [reliability](./docs/reliability.md).
 - **ThinkPHP compatible** — TP 6.x / 8.x (PHP 7.4+), with a built-in PSR-3 adapter for `think\Log`.
@@ -289,6 +290,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Request trace](./docs/trace.md) — per-call `CallTrace`: retries, fallbacks, circuit skips, durations, token usage as a JSON-serializable timeline
 - [Observability](./docs/observability.md) — trace sinks (JSONL / PSR-3), PII redaction before writing, cost estimation, per-provider metrics
 - [OTLP / OpenTelemetry export](./docs/otlp.md) — `OtlpTraceSink`: OTLP/HTTP JSON spans, event/attribute mapping, fail-open semantics
+- [Evaluation & regression](./docs/evaluation.md) — `Relay\Evaluation`: suites, assertions, report metrics, baseline diff and CLI/CI (v2.11.0)
 - [Ollama (local)](./docs/ollama.md) — zero-key local loop: `AI::ollama()`, bge-m3 embeddings, fully offline RAG
 
 **RAG / retrieval** ([docs/rag/](./docs/rag/))
@@ -355,6 +357,7 @@ the environment; `context-trimming.php` is fully offline:
 | `auto-trim.php` | Offline: 400 `context_length_exceeded` → history auto-trimmed and retried → `context_trim` trace event |
 | `response-cache.php` | Offline: second identical request hits the cache (zero calls/tokens), temperature=0.7 bypasses it |
 | `response-cache-ext.php` | Offline: chatJson cache, stream delta replay, batch invalidation |
+| `eval-regression.php` | Offline: five-mode evaluation + Markdown report + baseline comparison with a simulated regression |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `circuit-persistence.php` | Offline: breaker state survives a Relay rebuild via a shared store; Retry-After clamp |

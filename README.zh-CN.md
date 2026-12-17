@@ -217,6 +217,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
 - **可观测性** — `onTrace` 终端钩子 + 可插拔 `TraceSink`（按天 JSONL 文件 / PSR-3 / v2.6.0 **OTLP/HTTP JSON**）、`CostEstimator`（可注入价格表、按协议区分缓存计费）、`UsageMeter`（按 provider/model 聚合调用数与 token、p50/p95 延迟）；全部 opt-in、零依赖。`OtlpTraceSink` 把每次调用导出为标准 OpenTelemetry Span（重试/降级/熔断/缓存/超长裁剪变成 span events），直接对接 Collector / Jaeger / Tempo / Datadog；发送失败 fail-open 不影响请求。sink 可套 `RedactingTraceSink`（或配置 `'redact' => true`），与出站中间件共用 `PiiRules` 一套规则做 PII 掩码。见[可观测性文档](./docs/observability.md)。
+- **评测回归（v2.11.0）** — `Relay\Evaluation`：用固定用例集跑 `text` / `json` / `rag` / `agent` / `custom` 链路，内置 `contains` / `containsAny` / `notContains` / `regex` / `equals` / `schema` / `jsonPath` / `sourcesContain` / `toolsUsed` / `toolsNotUsed` 断言与 `custom()` 回调；汇总通过率、逐断言通过率、tag 分组、成本（`CostEstimator`）、延迟 p50/p95、token 与 trace 重试/降级/缓存命中计数；`compare()` 按共同用例对比基线并同时标出用例级与断言级回归；`tools/eval.php` 输出 JSON/Markdown 报告、`--baseline` 对比与 0/1/2/3 退出码，可直接挂 CI。零新增依赖。见[评测文档](./docs/evaluation.md)。
 - **限流与预算护栏** — `Guard` 在每次尝试前后运行，因此拿得到 provider 名与真实 usage。`RateLimitGuard` 是客户端令牌桶（被节流的 provider 自动降级到下一个）；`BudgetGuard` 是基于同一套 `CostEstimator` 价格表的美元硬上限（`total` / `day` / `month`，按 UTC 归零），耗尽后中止整条链。两者都可共享 `CacheStore` 跨进程。见[护栏文档](./docs/guardrails.md)。
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
@@ -281,6 +282,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [请求级追踪](./docs/trace.md) — `CallTrace` 调用画像：重试、降级、熔断跳过、耗时、token 用量，可 JSON 序列化
 - [可观测性](./docs/observability.md) — Trace 落盘（JSONL / PSR-3）、落盘前 PII 脱敏、成本估算、按 provider 聚合指标
 - [OTLP / OpenTelemetry 导出](./docs/otlp.md) — `OtlpTraceSink`：OTLP/HTTP JSON Span、事件与属性映射、fail-open 语义
+- [评测回归](./docs/evaluation.md) — `Relay\Evaluation`：用例集、断言、报告指标、基线对比与 CLI/CI（v2.11.0）
 - [Ollama 本地模型](./docs/ollama.md) — 零 key 本地闭环：`AI::ollama()`、bge-m3 向量化、全离线 RAG
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
@@ -349,6 +351,7 @@ composer test
 | `auto-trim.php` | 离线：400 `context_length_exceeded` → 自动裁剪历史并重试 → trace `context_trim` |
 | `response-cache.php` | 离线：第二次相同请求命中缓存（零调用/零 token），temperature=0.7 绕过缓存 |
 | `response-cache-ext.php` | 离线：chatJson 缓存、stream 增量回放、批量失效 |
+| `eval-regression.php` | 离线：五种模式评测 + Markdown 报告 + 模拟回归的基线对比 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |
