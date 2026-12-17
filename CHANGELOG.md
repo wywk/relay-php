@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.12.0] - 2026-12-17
+
+### Added — RAG 增量入库 + 向量缓存
+
+- **`Relay\Providers\CachedEmbedder`**（`EmbeddingProvider` 装饰器，零新增依赖）：
+  - 任意 `CacheStore` 缓存 `text -> vector`：键 `prefix + namespace + ':' + sha1(text)`，值 `['vector' => [...], 'model' => ..., 'ts' => ...]`；选项 `prefix`（默认 `relay:embedding:`）、`ttl`（秒，null 不过期）、`namespace`、`logger`（PSR-3）。
+  - 批内去重（相同文本只查/只 embed 一次）；只有未命中文本以一次批量调用发给内层，返回顺序与重复项严格还原；全部命中 `usage = null`、`model` 取缓存条目；部分命中 `usage` 只统计真实调用。
+  - 命名空间隔离：`OpenAICompatibleEmbedder::cacheNamespace()`（`openai:<name>:<model>:<dimensions|native>`）与 `OllamaEmbedder::cacheNamespace()`（`ollama:<name>:<model>:<v1|native>`）；自定义 embedder 可实现同名方法，否则退回 `name()`。
+  - 缓存读写异常 fail-open（记 `relay.embedding_cache.error` 当提供 logger）；坏条目 / 空向量当 miss；`texts = []` 委托内层。`name()` 为 `cached:<inner>`。
+  - 与 `ReliableEmbedder` 的正确组合是**包在每个叶 provider 上**（主备向量空间不同，不可包在 reliable 外层）；`RelayFactory::embedder()` 的顶层 `cache` 会自动分发给每个叶 provider。
+- **`Relay\DTO\IngestReport` + `KnowledgeBase` 增量入库**：
+  - 构造器末尾追加 `?CacheStore $ingestStore = null, array $ingestOptions = []`；选项 `incremental`（`null` 自动 / `true` / `false`）、`manifest_key`（默认 `relay:kb:ingest:<index>`）、`manifest_ttl`（默认 null）。
+  - 清单（manifest）保存 `source => chunkId => fingerprint`，`fingerprint = sha1(text . "\0" . canonicalJson(metadata))`（关联键排序、列表保序）；损坏/缺失清单按空处理、退化为全量入库。
+  - 开关解析：显式 `ingest_store` > 回退 `bm25_store` > 无存储则关闭；`incremental => true` 且无存储时清单只存当前实例内存；`false` 强制全量。
+  - `ingestWithReport($documents): IngestReport`（`total` / `written` / `skipped` / `removed`，含 `toArray()`）；`ingest()` 仍返回 `int`，语义为**本次实际写入的 chunk 数**（未开启增量时与旧行为一致）。
+  - 未变 chunk 不调 `embed()`、不 `upsert`，但仍进入进程内 `documentRows` 与 BM25 索引（新进程增量入库后 `documents()` / 混合检索仍完整）；metadata 只变会重写 payload（配 `CachedEmbedder` 时复用文本向量、零 provider 调用）；文档变短/清空清理陈旧 chunk 并同步删清单项；清单写失败 best-effort（下次重算，不丢数据）。
+  - 新增 `resetIngestState(?string $source = null): int`（外部清库/重建后强制全量）、`ingestManifestKey()`、`incrementalIngestEnabled()`。
+- **`RelayFactory` 接线**：`embedder()` 配置新增 `cache`（`CacheStore` 实例 / `CacheStoreFactory` 规格 / 选项数组 `['store' => ..., 'ttl' => ..., 'prefix' => ..., 'namespace' => ..., 'logger' => ...]`）；`type => reliable` 时顶层 `cache` 分发到每个叶 provider（已有 `CachedEmbedder` 不重复包）。`knowledgeBase()` 新增 `ingest_store` 与 `ingest_options`；`config/relay.php` 注释示例同步。
+- **测试与示例**：新增 `tests/IncrementalIngestTest.php`（14 用例 / 139 断言：缓存命中/批内去重/部分命中/顺序还原、namespace/prefix/ttl 校验、fail-open 与坏条目修复、空输入与非字符串、与 `ReliableEmbedder` 按叶隔离、工厂 cache 包装、增量跳过/只写变更/陈旧清理/空文档、metadata 变更复用向量、跨实例清单持久化与 `resetIngestState()`、损坏清单退化、开关与选项校验、工厂 `ingest_store` 全链路离线验证）；新增离线示例 `examples/incremental-ingest.php`（双版本实跑输出一致）；新增 `docs/rag/knowledge-base.md` 6.1 节、`docs/rag/embeddings.md` 第八节，更新 `docs/configuration.md`、`config/relay.php`、中英 README、`CHANGELOG.md`。全量 **768 tests / 3329 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.11.1] - 2026-12-17
 
 ### Fixed — 评测报告错误信息透传根因

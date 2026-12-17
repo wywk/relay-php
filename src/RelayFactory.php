@@ -31,6 +31,7 @@ use Relay\Observability\OtlpTraceSink;
 use Relay\Observability\PsrLoggerTraceSink;
 use Relay\Observability\RedactingTraceSink;
 use Relay\Providers\AnthropicProvider;
+use Relay\Providers\CachedEmbedder;
 use Relay\Providers\GeminiProvider;
 use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
@@ -542,6 +543,9 @@ final class RelayFactory
      *     'dimensions'=> 1024,                           // optional; some models support it
      *     'client'    => ?Transport|?ClientInterface,    // optional, defaults to the built-in cURL transport
      *     'timeout'   => 30,                             // request timeout seconds
+     *     'cache'     => CacheStore | 'redis' | ['store' => CacheStoreFactory spec,
+     *                     'ttl' => ?int, 'prefix' => 'relay:embedding:', 'namespace' => ?string,
+     *                     'logger' => ?LoggerInterface],   // v2.12.0: CachedEmbedder wrapper
      * ]
      *
      * Reliability wrapper (v2.8.0):
@@ -557,6 +561,9 @@ final class RelayFactory
      *     'max_retry_after_ms' => 0, 'failure_threshold' => 0,
      *     'reset_timeout_ms' => 30000, 'circuit_store' => ?CacheStore | CacheStoreFactory spec,
      *     'on_retry' => ?callable, 'on_fallback' => ?callable, 'logger' => ?LoggerInterface,
+     *     'cache' => ...same as above...,              // v2.12.0: wraps each leaf provider
+     *                                                  // (never the ReliableEmbedder itself, so
+     *                                                  // primary and backup vector spaces stay apart)
      * ]
      *
      * Any provider exposing an OpenAI-compatible /embeddings endpoint works:
@@ -570,6 +577,7 @@ final class RelayFactory
         $type = isset($config['type']) && is_string($config['type'])
             ? strtolower($config['type'])
             : 'openai';
+        $cacheSpec = array_key_exists('cache', $config) ? $config['cache'] : null;
 
         if ($type === 'reliable') {
             $specs = $config['providers'] ?? null;
@@ -579,9 +587,18 @@ final class RelayFactory
             $providers = [];
             foreach (array_values($specs) as $index => $item) {
                 if ($item instanceof EmbeddingProvider) {
-                    $providers[] = $item;
+                    $provider = $item;
+                    if ($cacheSpec !== null && ! $provider instanceof CachedEmbedder) {
+                        $provider = self::wrapEmbedderCache($provider, $cacheSpec);
+                    }
+                    $providers[] = $provider;
                 } elseif (is_array($item)) {
-                    $providers[] = self::embedder($item);
+                    $hasOwnCache = array_key_exists('cache', $item) && $item['cache'] !== null;
+                    $provider = self::embedder($item);
+                    if ($cacheSpec !== null && ! $hasOwnCache && ! $provider instanceof CachedEmbedder) {
+                        $provider = self::wrapEmbedderCache($provider, $cacheSpec);
+                    }
+                    $providers[] = $provider;
                 } else {
                     throw new RelayException(sprintf(
                         'Relay config error: reliable embedder providers[%d] must be an EmbeddingProvider or a config array.',
@@ -591,7 +608,7 @@ final class RelayFactory
             }
 
             $options = $config;
-            unset($options['type'], $options['providers']);
+            unset($options['type'], $options['providers'], $options['cache']);
             if (array_key_exists('circuit_store', $options) && $options['circuit_store'] !== null) {
                 $options['circuit_store'] = $options['circuit_store'] instanceof CacheStore
                     ? $options['circuit_store']
@@ -626,7 +643,7 @@ final class RelayFactory
         // a shape the OpenAI parser cannot read. The dedicated embedder speaks
         // both native and OpenAI-compatible endpoints transparently.
         if ($type === 'ollama') {
-            return new OllamaEmbedder(
+            $provider = new OllamaEmbedder(
                 $config['name'],
                 $config['base_uri'],
                 $config['model'],
@@ -635,17 +652,58 @@ final class RelayFactory
                 $timeout,
                 $headers
             );
+        } else {
+            $provider = new OpenAICompatibleEmbedder(
+                $config['name'],
+                $apiKey,
+                $config['base_uri'],
+                $config['model'],
+                $http,
+                isset($config['dimensions']) ? (int) $config['dimensions'] : null,
+                $timeout,
+                $headers
+            );
         }
 
-        return new OpenAICompatibleEmbedder(
-            $config['name'],
-            $apiKey,
-            $config['base_uri'],
-            $config['model'],
-            $http,
-            isset($config['dimensions']) ? (int) $config['dimensions'] : null,
-            $timeout,
-            $headers
+        return $cacheSpec === null ? $provider : self::wrapEmbedderCache($provider, $cacheSpec);
+    }
+
+    /**
+     * Wrap a concrete embedder in CachedEmbedder from the "cache" config key:
+     * a CacheStore instance, a CacheStoreFactory spec (string/array without
+     * "store"), or an options array ['store' => spec, 'ttl' => ?, 'prefix' => ?,
+     * 'namespace' => ?, 'logger' => ?].
+     *
+     * @param mixed $cacheSpec
+     */
+    private static function wrapEmbedderCache(EmbeddingProvider $embedder, $cacheSpec): EmbeddingProvider
+    {
+        if ($embedder instanceof CachedEmbedder) {
+            return $embedder;
+        }
+        if ($cacheSpec instanceof CacheStore) {
+            return new CachedEmbedder($embedder, $cacheSpec);
+        }
+        if (is_string($cacheSpec)) {
+            return new CachedEmbedder($embedder, CacheStoreFactory::create($cacheSpec));
+        }
+        if (is_array($cacheSpec)) {
+            if (array_key_exists('store', $cacheSpec)) {
+                $storeSpec = $cacheSpec['store'];
+                if ($storeSpec === null || $storeSpec === '') {
+                    throw new RelayException('Relay config error: embedder "cache" requires a non-empty "store".');
+                }
+                $options = $cacheSpec;
+                unset($options['store']);
+
+                return new CachedEmbedder($embedder, CacheStoreFactory::create($storeSpec), $options);
+            }
+
+            return new CachedEmbedder($embedder, CacheStoreFactory::create($cacheSpec));
+        }
+
+        throw new RelayException(
+            'Relay config error: embedder "cache" must be a CacheStore instance, a CacheStoreFactory spec, or an options array with "store".'
         );
     }
 
@@ -1016,6 +1074,12 @@ final class RelayFactory
      *                        // without it BM25 is rebuilt from ingested rows
      *     'bm25_key'      => 'relay:bm25:default',  // override cache key
      *     'bm25_options'  => ['k1' => 1.5, 'b' => 0.75, 'tokenizer' => ?callable],
+     *     'ingest_store'  => CacheStore | 'redis' | ['type' => 'redis', ...] | null,
+     *                        // v2.12.0: durable manifest store for incremental ingest;
+     *                        // defaults to bm25_store when omitted
+     *     'ingest_options'=> ['incremental' => ?bool,    // null = auto (on when a store exists)
+     *                         'manifest_key' => 'relay:kb:ingest:<index>',
+     *                         'manifest_ttl' => ?int],
      * ]
      *
      * @param array<string, mixed> $config
@@ -1038,6 +1102,15 @@ final class RelayFactory
             ? null
             : CacheStoreFactory::create($bm25StoreSpec);
 
+        $ingestStoreSpec = $config['ingest_store'] ?? null;
+        $ingestStore = $ingestStoreSpec === null
+            ? null
+            : CacheStoreFactory::create($ingestStoreSpec);
+        $ingestOptions = $config['ingest_options'] ?? [];
+        if (! is_array($ingestOptions)) {
+            throw new RelayException('Relay config error: knowledge_base "ingest_options" must be an array.');
+        }
+
         return new KnowledgeBase(
             $embedder,
             self::buildVectorStore($config['vector_store'] ?? null),
@@ -1049,7 +1122,9 @@ final class RelayFactory
             isset($config['bm25_key']) ? (string) $config['bm25_key'] : '',
             isset($config['bm25_options']) && is_array($config['bm25_options'])
                 ? $config['bm25_options']
-                : []
+                : [],
+            $ingestStore,
+            $ingestOptions
         );
     }
 

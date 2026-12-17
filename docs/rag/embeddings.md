@@ -163,3 +163,35 @@ $embedder = RelayFactory::embedder([
 - `knowledgeBase()` / `semanticRetriever()` / `'semantic_cache'` 的 `embedder` 配置直接支持 `['type' => 'reliable', ...]`，无需额外接线。
 
 离线示例：[`examples/reliable-embedder.php`](../../examples/reliable-embedder.php)。
+
+## 八、缓存包装：`CachedEmbedder`（v2.12.0）
+
+`CachedEmbedder` 是 `EmbeddingProvider` 的装饰器，把 `text -> vector` 缓存在任意 `CacheStore` 中；相同文本再次出现时直接返回缓存向量，不调用上游 embedding 接口（也不产生 usage）。
+
+```php
+use Relay\Providers\CachedEmbedder;
+use Relay\Retrieval\ArrayCache;
+
+$embedder = new CachedEmbedder($innerEmbedder, $store, [
+    'prefix'    => 'relay:embedding:',
+    'ttl'       => null,        // 秒；null = 不过期
+    'namespace' => null,        // 默认取内层 cacheNamespace()，否则 name()
+    'logger'    => $logger,     // 可选：缓存读写异常记 psr-3 warning（relay.embedding_cache.error）
+]);
+
+// 工厂配置：
+// 'embedder' => ['type' => 'openai', ..., 'cache' => ['store' => 'redis', 'ttl' => null, 'prefix' => 'relay:embedding:']]
+// 'embedder' => ['type' => 'reliable', 'cache' => ['store' => 'redis'], 'providers' => [...]]
+```
+
+行为要点：
+
+- **键**：`prefix + namespace + ':' + sha1(text)`，值为 `['vector' => [...], 'model' => ..., 'ts' => ...]`。
+- **命名空间隔离**：内置 `OpenAICompatibleEmbedder` / `OllamaEmbedder` 实现 `cacheNamespace()`（包含 name、model、dimensions / 端点形态），换模型或改维度不会误复用；自定义 embedder 可实现同名方法，否则退回 `name()`——同 provider 名换模型时请显式传 `namespace`。
+- **批内去重 + 部分命中**：`embed()` 先折叠重复文本；只有未命中的文本会发给内层（一次批量调用），返回顺序与重复项与输入严格一致。全部命中时 `usage = null`；部分命中时 `usage` 只统计真实发出的调用。
+- **fail-open**：缓存读/写抛异常时当 miss / 忽略写入，不影响 embedding 结果；坏条目 / 空向量视为 miss；`texts` 为空直接委托内层空调用。
+- **与 `ReliableEmbedder` 的顺序**：**包在每个叶 provider 上，不要包在 `ReliableEmbedder` 外面**——主备模型向量空间不同，共用命名空间会混入不兼容向量。`RelayFactory::embedder()` 在 `type => reliable` 时会自动把顶层 `cache` 分别包到每个叶 provider。
+- **与增量入库配合**：`KnowledgeBase` 跳过未变 chunk；metadata 只变的 chunk 重写 payload 时由 `CachedEmbedder` 复用文本向量，不产生额外 provider 调用。
+- 继承 `EmbeddingProvider` 契约，可直接用于 `KnowledgeBase`、`semanticRetriever`、`semantic_cache`。
+
+离线示例：[`examples/incremental-ingest.php`](../../examples/incremental-ingest.php)。

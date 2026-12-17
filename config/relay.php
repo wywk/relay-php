@@ -210,6 +210,8 @@ return [
     //     'model' => 'BAAI/bge-m3',
     //     // 'dimensions' => 1024,   // optional, model-dependent
     //     // 'timeout' => 30,
+    //     // v2.12.0: text-level vector cache (CachedEmbedder); also allowed on reliable providers
+    //     // 'cache' => ['store' => 'redis', 'ttl' => null, 'prefix' => 'relay:embedding:'],
     // ],
     // Local Ollama embedding (no api_key; auto-selects /api/embed or /v1/embeddings):
     // 'embedder' => [
@@ -326,6 +328,9 @@ return [
     //     // Optional durable BM25 index + tokenizer tuning:
     //     // 'bm25_store' => 'redis',
     //     // 'bm25_options' => ['k1' => 1.5, 'b' => 0.75, 'phrase_boost' => 0.15],
+    //     // v2.12.0: incremental ingest manifest (defaults to bm25_store when omitted):
+    //     // 'ingest_store' => 'redis',
+    //     // 'ingest_options' => ['incremental' => true, 'manifest_key' => 'relay:kb:ingest:faq'],
     // ],
 
     // RAG advanced decorators — wrap any Retriever; see docs/rag/advanced.md.

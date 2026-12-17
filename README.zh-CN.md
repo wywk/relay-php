@@ -238,11 +238,11 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Agent 断点续跑与延迟审批** — `CheckpointStore`（任意 `CacheStore`）+ `runResumable()` / `resumeRun()` / `resumeRunStreamed()`：第一轮前与每轮完成后保存检查点，provider 异常或 worker 重启后从断点继续、不重放已完成轮次；`defer_approvals` 在工具执行前暂停，返回 `stopReason = awaiting_approval` 与 `pendingToolCalls`，`resumeRun($runId, ['call_id' => true|false|'拒绝原因'])` 应用决策（缺省按拒绝）；`max_turns` 与循环检测跨暂停累计。`Session` 仅在最终完成时落盘。v2.4.0 起进度细化到每个工具调用（工具执行中途崩溃恢复时不重跑已完成的工具、副作用只发生一次）、自动运行租约防并发写、`pending()` 待审批运行索引、可选 gzip 压缩与 `stats()` 体积统计。v2.10.0 新增 **`ApprovalQueue`**：`approval_timeout` 审批截止时间（过期 fail-closed，忽略所有批准并全部拒绝）、独立决策存储（`approve`/`reject`/`decide`）、`pending()` 待审批列表、`resume()`/`resumeAll()` 逐 run 隔离恢复、`expireOverdue()` 后台清扫；`on_awaiting_approval` 钩子用于发通知。见 [approval-queue.md](./docs/approval-queue.md)。
 - **子 Agent 作为工具** — `SubAgentTool` 把内层 `AgentRunner` 包成 `Tool`（参数 `prompt`）注册给外层，返回内层最终答案；内层非 answer 停止/异常转为外层工具错误回填；`max_depth`（默认 3）防递归；`on_result` 可观察内层 usage。
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
-- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
+- **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片，v2.12.0 起支持**增量入库**（`ingestWithReport()` 指纹清单只对新增/变更的 chunk 做 embed 与 upsert，未变 chunk 与 metadata 变更配合 `CachedEmbedder` 时零 provider 调用，`resetIngestState()` 可强制全量重建）；零新增依赖，已有的检索缓存可以直接叠加。
 - **更多向量库与切分器（v2.5.0）** — `QdrantVectorStore`（REST，经内建 HTTP 传输，自动建 collection、UUID id 映射）与 `PgVectorStore`（PostgreSQL + pgvector，PDO，懒建表、JSONB payload）；`RecursiveTextSplitter` 按段落 → 换行 → 句末标点递归切分并带 overlap，`knowledge_base` / `semantic_cache` 的 `vector_store` 与 `splitter` 配置已支持。
 - **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。v2.6.0 新增 **`PdfLoader` / `DocxLoader` 可选依赖桥接**：PDF 自动选 `smalot/pdfparser` 或 `pdftotext` CLI（按页拆 Document、带页码），DOCX 桥接 `phpoffice/phpword`；都不装也能通过自定义 `extractor` 接入任意解析器。v2.8.0 新增零依赖 **`JsonLoader` / `CsvLoader`**：JSON / JSONL / CSV 记录级入库（`text_field` / `text_fields` / `id_field` / `metadata_fields`、表头规范化、GBK 转 UTF-8、引号内换行）。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
-- **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。v2.8.0 新增 **`ReliableEmbedder`**：embedding 调用支持重试 / 降级 / 429 Retry-After / 可选熔断，401/400 不重试同 provider，`RelayFactory::embedder(['type' => 'reliable', ...])` 直接接入知识库与语义缓存。
+- **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。v2.8.0 新增 **`ReliableEmbedder`**：embedding 调用支持重试 / 降级 / 429 Retry-After / 可选熔断，401/400 不重试同 provider，`RelayFactory::embedder(['type' => 'reliable', ...])` 直接接入知识库与语义缓存。v2.12.0 新增 **`CachedEmbedder`**：按 `model + text` 在任意 `CacheStore` 缓存文本向量，批内去重、部分命中只发未命中文本、fail-open；embedder 配置加 `'cache' => [...]` 即可启用（`reliable` 自动按叶 provider 隔离命名空间）。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
 - **Rerank 重排序** — 向量召回后二次精排：over-fetch 候选 → 逐条重打分 → 取最相关的 top_k；Cohere 兼容 `/rerank` 端点（硅基流动/百度/自托管）或零依赖关键词兜底；字段原样透传、精排失败自动降级为向量排序，缓存包外层可省掉按次计费。
 - **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；默认分词联合汉字单字/二元词、ASCII 词、完整标识符及分段，并加入精确短语加分，补订单号/型号/数字/专有名词命中；权重与 top_k 可配，单路故障自动降级，零依赖、不依赖 mbstring。
@@ -287,9 +287,10 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 **RAG / 检索**（[docs/rag/](./docs/rag/)）
 
-- [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答
+- [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答；增量入库指纹清单与 `CachedEmbedder` 向量缓存
 - [向量库与切分器](./docs/rag/vector-stores.md) — Qdrant / PgVector 存储与 RecursiveTextSplitter 递归切分
 - [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / JSON / JSONL / CSV / 目录树 / PDF / DOCX → 语义分段（PDF/DOCX 为可选依赖桥接）
+- [增量入库与向量缓存](./docs/rag/embeddings.md#八缓存包装cachedembeddev2120) — `CachedEmbedder` 文本级缓存与 `KnowledgeBase` 指纹清单（v2.12.0）
 - [检索缓存](./docs/rag/retrieval-cache.md) — 查询归一化与结果缓存
 - [缓存接入统一指南](./docs/rag/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
 - [各框架接入指南](./docs/rag/framework-integration.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 端到端接入
@@ -318,6 +319,7 @@ composer test
 | `tutorial-support-bot.php` | 端到端客服助手：教程 9 个阶段串在一个离线脚本里 |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
+| `incremental-ingest.php` | 离线：增量入库——重复入库零调用、改一段只算一段、metadata 变更复用向量、删段清理与 reset |
 | `rag-production.php` | 离线：RecursiveTextSplitter 递归切分 + 知识库检索（可无缝换 Qdrant / PgVector） |
 | `rerank.php` | 离线：关键词兜底 + Cohere 兼容端点（Mock）两路精排对比 |
 | `hybrid-search.php` | 离线：纯向量 vs 纯 BM25 vs RRF 融合对比（订单号命中） |

@@ -235,9 +235,17 @@ $kb = RelayFactory::knowledgeBase([
     'index' => 'faq',              // 共享一个向量库时的命名空间
     'top_k' => 5,                  // 检索条数
     'min_score' => 0.3,            // 相似度下限，过滤无关结果
+    'bm25_store' => 'redis',       // 可选：BM25 索引持久化
+    'ingest_store' => 'redis',     // v2.12.0：增量入库清单存储（省略时回退 bm25_store）
+    'ingest_options' => [          // v2.12.0
+        // 'incremental' => true,   // null=自动（有存储即开启）/ false=强制全量
+        // 'manifest_key' => 'relay:kb:ingest:faq',
+        // 'manifest_ttl' => null,
+    ],
 ]);
 
-$kb->ingest($documents);          // Document[]；重复 id 覆盖不重复
+$kb->ingest($documents);          // Document[]；重复 id 覆盖不重复；开启增量后返回本次写入数
+$kb->ingestWithReport($documents); // v2.12.0：返回 IngestReport（total / written / skipped / removed）
 $kb->ingestText('纯文本内容', ['category' => 'faq']);
 $results = $kb->search('怎么退货？');
 $retriever = $kb->retriever();    // 标准 Retriever，可套任何缓存层
@@ -296,3 +304,25 @@ $kb->ingest($loader->load('/path/to/docs'));
 ```
 
 完整参数与行为规则见 [docs/rag/embeddings.md](./rag/embeddings.md#七可靠性包装reliableembeddev280)。
+
+## `embedder()` 缓存包装（v2.12.0）
+
+任意 embedder 配置（含 `type => reliable` 的每个叶 provider）支持 `cache` 键，构建 `CachedEmbedder`：文本级向量缓存，重复文本不再调用 embedding 接口。
+
+```php
+// 普通 provider
+'embedder' => [
+    'name' => 'siliconflow', 'api_key' => 'sk-...',
+    'base_uri' => 'https://api.siliconflow.cn/v1', 'model' => 'BAAI/bge-m3',
+    'cache' => ['store' => 'redis', 'ttl' => null, 'prefix' => 'relay:embedding:']
+        // 或直接传 CacheStore 实例 / CacheStoreFactory 规格字符串
+],
+// Reliable：顶层 cache 自动分别包到每个叶 provider（不会混主备向量空间）
+'embedder' => [
+    'type' => 'reliable',
+    'cache' => ['store' => 'redis'],
+    'providers' => [ [...], [...] ],
+],
+```
+
+`cache` 的数组形态：`store`（CacheStore 实例或 `CacheStoreFactory` 规格，必填）、`ttl`（秒，null 不过期）、`prefix`（默认 `relay:embedding:`）、`namespace`（默认取 embedder 的 `cacheNamespace()` / `name()`）、`logger`（PSR-3）。行为、fail-open 与 `ReliableEmbedder` 组合顺序见 [docs/rag/embeddings.md](./rag/embeddings.md#八缓存包装cachedembeddev2120)。

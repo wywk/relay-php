@@ -245,6 +245,61 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 继承原文档的 metadata，并补上 `source` 和 `chunk_index`。切分器与向量库的更完整说明见
 [vector-stores.md](./vector-stores.md)。
 
+## 6.1 增量入库与向量缓存（v2.12.0）
+
+重复入库同一批文档时，没有变化的 chunk 不应该再花钱调用 embedding、也不应该重复写向量库。这里有两层独立能力，可以单用也可以叠加：
+
+| 层 | 作用 | 入口 |
+| --- | --- | --- |
+| `CachedEmbedder` | 文本级向量缓存：同一段文本命中缓存、不发请求（跨来源/跨知识库/跨进程共享） | `new CachedEmbedder($embedder, $store)` 或 embedder 配置 `'cache' => [...]` |
+| `KnowledgeBase` 增量入库 | chunk 级清单：正文 + metadata 指纹没变的 chunk **整个跳过**（连 embed 都不调用、也不 upsert），并清理陈旧 chunk | 构造参数 `$ingestStore` / `$ingestOptions`，工厂键 `ingest_store` / `ingest_options` |
+
+```php
+use Relay\Retrieval\ArrayCache;
+use Relay\RelayFactory;
+
+$kb = RelayFactory::knowledgeBase([
+    'embedder' => [
+        'name' => 'siliconflow',
+        'api_key' => 'sk-...',
+        'base_uri' => 'https://api.siliconflow.cn/v1',
+        'model' => 'BAAI/bge-m3',
+        // 文本级向量缓存（跨进程建议 redis）：
+        'cache' => ['store' => 'redis', 'ttl' => null, 'prefix' => 'relay:embedding:'],
+    ],
+    'vector_store' => ['type' => 'qdrant', 'base_uri' => 'http://127.0.0.1:6333',
+                       'collection' => 'my_knowledge', 'vector_size' => 1024],
+    'ingest_store' => 'redis',          // 增量清单存储；省略时回退 bm25_store
+    'ingest_options' => [
+        // 'incremental' => true,        // 默认 null=自动：有存储即开启；false 强制关闭
+        // 'manifest_key' => 'relay:kb:ingest:faq',
+        // 'manifest_ttl' => null,       // 秒；null = 不过期
+    ],
+]);
+```
+
+手动构造（追加在 `$bm25Options` 之后的两个参数）：
+
+```php
+new KnowledgeBase($embedder, $store, $splitter, 'faq', 5, 0.01,
+    $bm25Store, '', [], $ingestStore, ['incremental' => true]);
+```
+
+### 行为
+
+- **指纹**：`sha1(text . "\0" . canonicalJson(metadata))`。正文或 metadata 任一变化即视为变更；`source` / `chunk_index` 注入后再计算，metadata 关联键顺序不影响指纹。
+- **跳过**：指纹与清单一致的 chunk 不进入 `embed()`、不 `upsert`；但仍然进入进程内 `documentRows` 与 BM25 索引，所以新进程做一次增量入库后 `documents()` / 混合检索依旧完整。
+- **写入范围**：只 embed / upsert 新增或变更的 chunk；文档变短或清空时删除陈旧 chunk（向量库 + BM25 + 清单项一起清理）。
+- **metadata 只变、正文不变**：会重写 payload；配合 `CachedEmbedder` 时 embed 命中缓存、**不产生 provider 调用**。
+- **报告**：`ingestWithReport($documents)` 返回 `IngestReport`：`total` / `written` / `skipped` / `removed`（`toArray()` 同名字段）；`ingest()` 仍返回 `int`，含义为**本次实际写入的 chunk 数**（全部未变时为 0）。
+- **开关解析**：显式 `ingest_store` > 回退 `bm25_store` > 都没有则默认关闭。传 `'incremental' => true` 且没有存储时清单只存在当前实例内存中（不持久化）；`'incremental' => false` 强制全量。
+- **重置**：`resetIngestState(?string $source = null): int` 删除全部或指定来源的指纹并返回删除条数——**当你在 `KnowledgeBase` 之外清空/重建向量库时调用它**，否则下一次入库会以为数据还在而跳过。
+- **清单**：键 `relay:kb:ingest:<index>`（可改 `manifest_key`），内容只有 `source => chunkId => fingerprint`，不含正文与向量；损坏或缺失按空清单处理，退化为全量入库。
+- **并发**：清单为读改写，best-effort；并发写同一索引丢失的条目只会让下次多算一遍（不丢数据）。清单与向量库是两套状态，外部直接改向量库同样需要 `resetIngestState()`。
+- **清单 TTL**：`manifest_ttl` 过期后旧指纹消失，下一次入库按全量处理（安全方向）。
+
+离线示例：[`examples/incremental-ingest.php`](../../examples/incremental-ingest.php)（首次入库 → 重复入库 0 写入 → 改一段只算一段 → metadata 变更复用向量 → 删一段清理 → reset 后全量重建）。
+
 ## 7. 参数与生产注意
 
 | 参数 | 默认值 | 说明 |
@@ -268,4 +323,5 @@ $kb = new KnowledgeBase($embedder, $store, $splitter, 'faq');
 - [语义相似缓存](./semantic-cache.md) — 基于相似度的缓存
 - [Milvus 部署](./milvus-deployment.md) — 生产向量库部署
 - [向量库与切分器](./vector-stores.md) — QdrantVectorStore / PgVectorStore / RecursiveTextSplitter
+- [增量入库示例](../../examples/incremental-ingest.php) — 指纹清单 + 向量缓存：改一段只算一段
 - [框架接入](../frameworks.md) — 各框架怎么拿到 `$ai` / `$kb`

@@ -63,6 +63,20 @@ final class OllamaEmbedder implements EmbeddingProvider
         return $this->name;
     }
 
+    /**
+     * Identifies this embedder's vector space for CachedEmbedder keys:
+     * provider name + model + endpoint shape (native /api/embed vs /v1).
+     */
+    public function cacheNamespace(): string
+    {
+        return sprintf(
+            'ollama:%s:%s:%s',
+            $this->name,
+            $this->model,
+            $this->openAiPath ? 'v1' : 'native'
+        );
+    }
+
     public function embed(array $texts): EmbeddingResponse
     {
         if ($texts === []) {

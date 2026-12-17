@@ -74,6 +74,20 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
         return $this->name;
     }
 
+    /**
+     * Identifies this embedder's vector space for CachedEmbedder keys:
+     * provider name + model + output dimensions.
+     */
+    public function cacheNamespace(): string
+    {
+        return sprintf(
+            'openai:%s:%s:%s',
+            $this->name,
+            $this->model,
+            $this->dimensions !== null ? (string) $this->dimensions : 'native'
+        );
+    }
+
     public function embed(array $texts): EmbeddingResponse
     {
         if ($texts === []) {
