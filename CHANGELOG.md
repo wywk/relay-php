@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.10.0] - 2026-12-17
+
+### Added — 异步审批队列 + 多 Agent 编排
+
+- **审批超时（`approval_timeout`）**：`AgentRunner` 新增选项 `approval_timeout`（秒，仅 `defer_approvals` 暂停时生效）、`clock`（Unix 秒可调用时钟，测试用）与 `on_awaiting_approval` 钩子（`fn(string $runId, AgentResult $result): void`，异常被吞不影响暂停）。`AgentRunCheckpoint` 新增 `pendingDeadline`（序列化 `pending_deadline`，缺失按 null 兼容旧检查点）与 `isApprovalExpired(?float $now)`；暂停时写入截止时间，恢复时清空。**过期 fail-closed**：`resumeRun()` 若截止已过则忽略所有传入/已存批准决策，将全部待审批调用按拒绝处理（原因 `approval timed out`）后继续循环。
+- **决策持久化**：`CheckpointStore` 新增独立键 `relay.agent.run.<runId>.decisions` 及 `decisionsKey()` / `loadDecisions()` / `saveDecisions()` / `clearDecisions()`；checkpoint `delete()` 同步清理决策。
+- **`Relay\Agent\ApprovalQueue`**：`pending()`（run_id / since / deadline / expired / completed_turns / pending_calls / decisions）、`get()`、`decide()` / `approve()` / `reject()` / `decideMany()`（校验 run 等待状态与 callId、决策类型 bool|string）、`decisions()` / `clear()`、`resume()`（已存决策 + overrides 优先；成功后清决策）、`resumeAll()`（逐 run 隔离异常，返回 `run_id` / `result` / `error`）、`expireOverdue()`（仅清扫过期运行，清掉过期决策并全部拒绝后继续）、`purge()`；构造支持 `clock`。
+- **`Relay\Agent\CancellationToken`**：协作式取消（`cancel()` 幂等 / `isCancelled()` / `reason()` / `throwIfCancelled()`）。`AgentRunner` 新增 `'cancellation'` 选项、`withCancellation(?CancellationToken)` 克隆与 `cancellation()` 读取；每轮模型调用前、模型返回后、工具执行前、`runPendingToolCalls()` 每个调用前与工具派发前检查；取消时返回 `stopReason = 'cancelled'`（`throw_on_stop` 抛 `AgentLoopException`，`reason() = cancelled`），未执行工具写入 `Tool "x" was not executed: the run was cancelled...` 错误结果。`SubAgentTool` 内层 runner 自动继承外层令牌。
+- **`Relay\Agent\AgentPipeline` + `Relay\DTO\PipelineResult`**：顺序多 Agent 流水线；阶段输入默认 `{{input}}` / `{{previous}}`，支持 `{{outputs.<stage>}}` 模板或 `fn($input, $previous, $outputs)` 回调；`history` 仅传第一阶段；`PipelineResult` 含 `answer` / `stages`(AgentResult map) / 聚合 `usage` / `stopReason` / `stoppedAt` / `reachedAnswer()` / `output()` / `stageNames()`；阶段非 `answer` 时提前停止并标注阶段名；支持构造函数或 `run()` 传入 `CancellationToken`、`on_stage` 钩子。
+- **`Relay\Agent\AgentTeam`**：主管-工作者团队；把具名 worker（实例或 `['runner'=>..., 'description'=>...]`）注册为 `SubAgentTool`（`prefix` / `parameter` / `max_depth` 可配）；`register()` / `run()` / `runStreamed()` / `tools()` / `workers()` / `workerNames()` / `results()` / `result()` / `reset()` / `cancel()` / `cancellation()`；团队自建或接收共享令牌并克隆主管与全部 worker，取消同时生效；worker 结果通过 `on_result` 捕获（用量不并入主管 usage）。
+- **测试与示例**：新增 `tests/ApprovalQueueTest.php`（8 用例 / 62 断言：deadline/expired 元数据、决策校验与跨实例持久化、override 优先、过期 fail-closed、`expireOverdue` 仅清扫过期、`resumeAll` 隔离失败、`on_awaiting_approval` 钩子、决策存储往返与清理、purge/校验）与 `tests/MultiAgentTest.php`（9 用例 / 79 断言：令牌与克隆、首轮前取消、循环中取消跳过剩余工具、子 Agent 继承取消、Pipeline 模板/输出/usage/回调输入/停止阶段/阶段间取消、Team 注册委派/结果捕获/取消）；新增离线示例 `examples/approval-queue.php`、`examples/multi-agent.php`；新增 `docs/approval-queue.md`、`docs/multi-agent.md`，更新 `docs/checkpointing.md`、`docs/agent.md`、中英 README。全量 **735 tests / 2972 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.9.0] - 2026-12-17
 
 ### Added — Provider 生态：自定义请求头、Azure OpenAI 预设、Gemini 原生协议

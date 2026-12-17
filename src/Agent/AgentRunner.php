@@ -59,6 +59,12 @@ final class AgentRunner
     private array $options;
 
     /**
+     * Cancellation token inherited by nested runs (e.g. SubAgentTool inner
+     * runners) that did not configure their own token.
+     */
+    private static ?CancellationToken $activeCancellation = null;
+
+    /**
      * @param list<string>          $chain
      * @param array<string, mixed>  $options  max_turns, max_repeats, throw_on_stop,
      *                                        system, temperature, on_turn,
@@ -77,6 +83,11 @@ final class AgentRunner
      *                                        defer_approvals (bool, default false: pause before a
      *                                        turn's tool calls and return stopReason
      *                                        "awaiting_approval"; resumable runs only),
+     *                                        approval_timeout (?float seconds: pending approvals
+     *                                        expire after this delay; expired runs fail closed),
+     *                                        on_awaiting_approval (fn(string $runId, AgentResult $result): void),
+     *                                        cancellation (?CancellationToken: cooperative cancel),
+     *                                        clock (?callable(): float Unix seconds; test hook),
      *                                        before_turn (fn(int $turn, AgentRunner $runner): void,
      *                                        called before each turn's model request)
      */
@@ -117,6 +128,82 @@ final class AgentRunner
     public function executor(): ToolExecutor
     {
         return $this->executor;
+    }
+
+    /**
+     * Return a clone sharing the same Relay, executor and options except for
+     * the cancellation token. Useful for wiring one token into several
+     * pre-built agents (AgentTeam, AgentPipeline).
+     */
+    public function withCancellation(?CancellationToken $token): self
+    {
+        $clone = clone $this;
+        $clone->options['cancellation'] = $token;
+
+        return $clone;
+    }
+
+    /**
+     * Own cancellation token, or the token inherited from an enclosing run
+     * (SubAgentTool propagation), or null.
+     */
+    public function cancellation(): ?CancellationToken
+    {
+        $own = $this->options['cancellation'] ?? null;
+        if ($own !== null && ! $own instanceof CancellationToken) {
+            throw new RelayException('AgentRunner option "cancellation" must be a Relay\\Agent\\CancellationToken instance.');
+        }
+
+        return $own ?? self::$activeCancellation;
+    }
+
+    /**
+     * @template T
+     * @param callable(CancellationToken|null): T $callback
+     * @return T
+     */
+    private function withCancellationScope(callable $callback)
+    {
+        $token = $this->cancellation();
+        $previous = self::$activeCancellation;
+        self::$activeCancellation = $token;
+        try {
+            return $callback($token);
+        } finally {
+            self::$activeCancellation = $previous;
+        }
+    }
+
+    /**
+     * @return float Unix timestamp in seconds (injectable clock for tests)
+     */
+    private function now(): float
+    {
+        $clock = $this->options['clock'] ?? null;
+        if (is_callable($clock)) {
+            $value = $clock();
+            if (is_numeric($value)) {
+                return (float) $value;
+            }
+        }
+
+        return microtime(true);
+    }
+
+    /**
+     * @return float|null approval timeout in seconds, or null when unset
+     */
+    private function approvalTimeout(): ?float
+    {
+        $timeout = $this->options['approval_timeout'] ?? null;
+        if ($timeout === null) {
+            return null;
+        }
+        if (! is_numeric($timeout) || (float) $timeout <= 0.0) {
+            throw new RelayException('AgentRunner option "approval_timeout" must be a positive number of seconds or null.');
+        }
+
+        return (float) $timeout;
     }
 
     /**
@@ -172,7 +259,9 @@ final class AgentRunner
         $messages = $this->initialMessages($prompt, $history, $session);
         $checkpoint = new AgentRunCheckpoint($messages);
 
-        return $this->executeLoop($checkpoint, $stream, $onDelta, $session, null, null, false, null);
+        return $this->withCancellationScope(function () use ($checkpoint, $stream, $onDelta, $session): AgentResult {
+            return $this->executeLoop($checkpoint, $stream, $onDelta, $session, null, null, false, null);
+        });
     }
 
     /**
@@ -242,7 +331,9 @@ final class AgentRunner
 
             $defer = (bool) ($this->options['defer_approvals'] ?? false);
 
-            return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+            return $this->withCancellationScope(function () use ($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token): AgentResult {
+                return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+            });
         } finally {
             $checkpoints->release($runId, $token);
         }
@@ -257,49 +348,72 @@ final class AgentRunner
         $token = $checkpoints->acquire($runId);
 
         try {
-            $checkpoint = $checkpoints->load($runId);
-            if ($checkpoint === null) {
-                throw new RelayException(sprintf('No checkpoint found for run "%s".', $runId));
-            }
-
-            $session = $this->sessionOption();
-            $defer = (bool) ($this->options['defer_approvals'] ?? false);
-
-            if ($checkpoint->isAwaitingApproval()) {
-                // Decisions apply only to calls without an output yet; if a
-                // previous resume crashed mid-execution, finished calls are
-                // kept and their decisions are not asked for again.
-                $checkpoint->status = AgentRunCheckpoint::STATUS_RUNNING;
-                $repeated = $checkpoint->pendingRepeated;
-
-                $this->runPendingToolCalls($checkpoint, $approvals, false, $checkpoints, $runId, $token);
-                $this->applyPendingResults($checkpoint);
-
-                if ($repeated) {
-                    return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+            return $this->withCancellationScope(function () use ($checkpoints, $runId, $approvals, $stream, $onDelta, $token): AgentResult {
+                $checkpoint = $checkpoints->load($runId);
+                if ($checkpoint === null) {
+                    throw new RelayException(sprintf('No checkpoint found for run "%s".', $runId));
                 }
 
-                $checkpoints->save($runId, $checkpoint, $token);
-            } elseif ($checkpoint->pendingCalls !== []) {
-                // A previous attempt failed while executing this turn's tools
-                // (or the worker died): finish only the calls with no output
-                // yet. Calls that already ran are not re-executed. When not in
-                // deferred mode the on_approval hook is re-applied to the
-                // remaining calls, so a crash before a call was checked can
-                // never let an unapproved tool run (deferred-mode calls were
-                // already human-approved via $approvals).
-                $repeated = $checkpoint->pendingRepeated;
-                $this->runPendingToolCalls($checkpoint, null, ! $defer, $checkpoints, $runId, $token);
-                $this->applyPendingResults($checkpoint);
+                $session = $this->sessionOption();
+                $defer = (bool) ($this->options['defer_approvals'] ?? false);
 
-                if ($repeated) {
-                    return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+                if ($checkpoint->isAwaitingApproval()) {
+                    // Expired approvals fail closed: ignore every supplied
+                    // decision and reject all pending calls with a timeout reason.
+                    if ($checkpoint->isApprovalExpired($this->now())) {
+                        $approvals = [];
+                        foreach ($checkpoint->pendingCalls as $call) {
+                            $approvals[$call->id] = 'approval timed out';
+                        }
+                    }
+                    $checkpoint->pendingDeadline = null;
+
+                    // Decisions apply only to calls without an output yet; if a
+                    // previous resume crashed mid-execution, finished calls are
+                    // kept and their decisions are not asked for again.
+                    $checkpoint->status = AgentRunCheckpoint::STATUS_RUNNING;
+                    $repeated = $checkpoint->pendingRepeated;
+
+                    $this->runPendingToolCalls($checkpoint, $approvals, false, $checkpoints, $runId, $token);
+                    $this->applyPendingResults($checkpoint);
+
+                    if ($repeated) {
+                        return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+                    }
+
+                    $tokenCancellation = self::$activeCancellation;
+                    if ($tokenCancellation !== null && $tokenCancellation->isCancelled()) {
+                        return $this->finalizeStop($checkpoint, 'cancelled', $session, $checkpoints, $runId, $token);
+                    }
+
+                    $checkpoints->save($runId, $checkpoint, $token);
+                } elseif ($checkpoint->pendingCalls !== []) {
+                    // A previous attempt failed while executing this turn's tools
+                    // (or the worker died): finish only the calls with no output
+                    // yet. Calls that already ran are not re-executed. When not in
+                    // deferred mode the on_approval hook is re-applied to the
+                    // remaining calls, so a crash before a call was checked can
+                    // never let an unapproved tool run (deferred-mode calls were
+                    // already human-approved via $approvals).
+                    $checkpoint->pendingDeadline = null;
+                    $repeated = $checkpoint->pendingRepeated;
+                    $this->runPendingToolCalls($checkpoint, null, ! $defer, $checkpoints, $runId, $token);
+                    $this->applyPendingResults($checkpoint);
+
+                    if ($repeated) {
+                        return $this->finalizeStop($checkpoint, 'loop', $session, $checkpoints, $runId, $token);
+                    }
+
+                    $tokenCancellation = self::$activeCancellation;
+                    if ($tokenCancellation !== null && $tokenCancellation->isCancelled()) {
+                        return $this->finalizeStop($checkpoint, 'cancelled', $session, $checkpoints, $runId, $token);
+                    }
+
+                    $checkpoints->save($runId, $checkpoint, $token);
                 }
 
-                $checkpoints->save($runId, $checkpoint, $token);
-            }
-
-            return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+                return $this->executeLoop($checkpoint, $stream, $onDelta, $session, $checkpoints, $runId, $defer, $token);
+            });
         } finally {
             $checkpoints->release($runId, $token);
         }
@@ -320,8 +434,14 @@ final class AgentRunner
         $temperature = isset($this->options['temperature']) && is_numeric($this->options['temperature'])
             ? (float) $this->options['temperature']
             : null;
+        $cancellation = self::$activeCancellation;
+        $approvalTimeout = $this->approvalTimeout();
 
         for ($turn = $checkpoint->completedTurns + 1; $turn <= $maxTurns; $turn++) {
+            if ($cancellation !== null && $cancellation->isCancelled()) {
+                return $this->finalizeStop($checkpoint, 'cancelled', $session, $checkpointStore, $runId, $lockToken);
+            }
+
             if (isset($this->options['before_turn']) && is_callable($this->options['before_turn'])) {
                 ($this->options['before_turn'])($turn, $this);
             }
@@ -353,6 +473,10 @@ final class AgentRunner
 
             if (isset($this->options['on_turn']) && is_callable($this->options['on_turn'])) {
                 ($this->options['on_turn'])($turn, $response);
+            }
+
+            if ($cancellation !== null && $cancellation->isCancelled()) {
+                return $this->finalizeStop($checkpoint, 'cancelled', $session, $checkpointStore, $runId, $lockToken);
             }
 
             if ($response->toolCalls === []) {
@@ -394,9 +518,10 @@ final class AgentRunner
                 $checkpoint->pendingCalls = array_values($response->toolCalls);
                 $checkpoint->pendingOutputs = array_fill(0, count($checkpoint->pendingCalls), null);
                 $checkpoint->pendingRepeated = $repeated;
+                $checkpoint->pendingDeadline = $approvalTimeout !== null ? $this->now() + $approvalTimeout : null;
                 $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
 
-                return new AgentResult(
+                $result = new AgentResult(
                     '',
                     $checkpoint->messages,
                     $turn,
@@ -406,6 +531,16 @@ final class AgentRunner
                     $checkpoint->usage,
                     $checkpoint->pendingCalls
                 );
+
+                if (isset($this->options['on_awaiting_approval']) && is_callable($this->options['on_awaiting_approval'])) {
+                    try {
+                        ($this->options['on_awaiting_approval'])($runId, $result);
+                    } catch (\Throwable $e) {
+                        // notification hooks must never break the pause path
+                    }
+                }
+
+                return $result;
             }
 
             // Persist the turn's tool-call intent before executing any tool so
@@ -415,6 +550,7 @@ final class AgentRunner
             $checkpoint->pendingCalls = array_values($response->toolCalls);
             $checkpoint->pendingOutputs = array_fill(0, count($checkpoint->pendingCalls), null);
             $checkpoint->pendingRepeated = $repeated;
+            $checkpoint->pendingDeadline = null;
             $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
 
             $this->runPendingToolCalls($checkpoint, null, true, $checkpointStore, $runId, $lockToken);
@@ -423,6 +559,10 @@ final class AgentRunner
             // order in which parallel handlers completed, so tool_result ids
             // and the AgentResult trace stay aligned.
             $this->applyPendingResults($checkpoint);
+
+            if ($cancellation !== null && $cancellation->isCancelled()) {
+                return $this->finalizeStop($checkpoint, 'cancelled', $session, $checkpointStore, $runId, $lockToken);
+            }
 
             if ($repeated) {
                 return $this->finalizeStop($checkpoint, 'loop', $session, $checkpointStore, $runId, $lockToken);
@@ -554,12 +694,30 @@ final class AgentRunner
 
         $approval = $this->options['on_approval'] ?? null;
         $hasHook = $applyApprovalHook && is_callable($approval);
+        $cancellation = self::$activeCancellation;
 
         /** @var array<int, ToolCall> $approved index => call */
         $approved = [];
 
         foreach ($calls as $i => $call) {
             if ($checkpoint->pendingOutputs[$i] !== null) {
+                continue;
+            }
+
+            if ($cancellation !== null && $cancellation->isCancelled()) {
+                $reason = $cancellation->reason();
+                $this->recordPendingOutput(
+                    $checkpoint,
+                    $i,
+                    ToolRegistry::error(sprintf(
+                        'Tool "%s" was not executed: the run was cancelled%s.',
+                        $call->name,
+                        $reason !== null ? ' ('.$reason.')' : ''
+                    )),
+                    $checkpointStore,
+                    $runId,
+                    $lockToken
+                );
                 continue;
             }
 
@@ -679,6 +837,7 @@ final class AgentRunner
         $checkpoint->pendingCalls = [];
         $checkpoint->pendingOutputs = [];
         $checkpoint->pendingRepeated = false;
+        $checkpoint->pendingDeadline = null;
     }
 
     private function persistCheckpoint(
@@ -822,9 +981,19 @@ final class AgentRunner
      */
     private function executeSerial(array $toolCalls, ?callable $onProgress = null): array
     {
+        $cancellation = self::$activeCancellation;
         $outputs = [];
         foreach ($toolCalls as $index => $call) {
-            $output = $this->executor->execute($call->name, $call->argumentsArray());
+            if ($cancellation !== null && $cancellation->isCancelled()) {
+                $reason = $cancellation->reason();
+                $output = ToolRegistry::error(sprintf(
+                    'Tool "%s" was not executed: the run was cancelled%s.',
+                    $call->name,
+                    $reason !== null ? ' ('.$reason.')' : ''
+                ));
+            } else {
+                $output = $this->executor->execute($call->name, $call->argumentsArray());
+            }
             $outputs[] = $output;
             if ($onProgress !== null) {
                 $onProgress($index, $output);
@@ -865,9 +1034,19 @@ final class AgentRunner
             $progressError = null;
             foreach ($chunk as $localIndex => $call) {
                 try {
-                    // Executors written against v1 may return a Guzzle promise;
-                    // adapt() normalises those and wraps plain return values.
-                    $promise = Promise::adapt($executor->executeAsync($call->name, $call->argumentsArray()));
+                    $cancellation = self::$activeCancellation;
+                    if ($cancellation !== null && $cancellation->isCancelled()) {
+                        $reason = $cancellation->reason();
+                        $promise = Promise::value(ToolRegistry::error(sprintf(
+                            'Tool "%s" was not executed: the run was cancelled%s.',
+                            $call->name,
+                            $reason !== null ? ' ('.$reason.')' : ''
+                        )));
+                    } else {
+                        // Executors written against v1 may return a Guzzle promise;
+                        // adapt() normalises those and wraps plain return values.
+                        $promise = Promise::adapt($executor->executeAsync($call->name, $call->argumentsArray()));
+                    }
                 } catch (\Throwable $e) {
                     // A synchronous throw from executeAsync is treated like a
                     // rejected call: keep the batch alive with an error result.

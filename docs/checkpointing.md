@@ -155,4 +155,6 @@ $store = new CheckpointStore($cache, 3600, ['lock_ttl' => 90]); // 0 = 关闭租
 
 - [Agent 工具循环](./agent.md) — 工具注册、并行、审批钩子、流式、会话持久化
 - [MCP 客户端](./mcp.md) — MCP 工具接入与动态刷新
+- [异步审批队列](./approval-queue.md) — `ApprovalQueue`、`approval_timeout` 过期 fail-closed、决策存储与后台恢复（v2.10.0）
+- [多 Agent 编排](./multi-agent.md) — `CancellationToken`、`AgentPipeline`、`AgentTeam`（v2.10.0）
 - [可靠性](./reliability.md) — 重试 / 降级 / 熔断 / 上下文超长自动裁剪

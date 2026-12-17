@@ -52,6 +52,8 @@ final class CheckpointStore
 
     private const LOCK_SUFFIX = '.lock';
 
+    private const DECISIONS_SUFFIX = '.decisions';
+
     private CacheStore $store;
 
     private ?int $ttlSeconds;
@@ -93,6 +95,46 @@ final class CheckpointStore
         $this->assertRunId($runId);
 
         return self::KEY_PREFIX.$runId.self::LOCK_SUFFIX;
+    }
+
+    public function decisionsKey(string $runId): string
+    {
+        $this->assertRunId($runId);
+
+        return self::KEY_PREFIX.$runId.self::DECISIONS_SUFFIX;
+    }
+
+    /**
+     * Pending approval decisions submitted out-of-band (e.g. by an approval
+     * queue/UI) keyed by tool call id. They are merged by ApprovalQueue when
+     * the run is resumed and are cleared once the run completes.
+     *
+     * @return array<string, mixed>
+     */
+    public function loadDecisions(string $runId): array
+    {
+        $raw = $this->store->get($this->decisionsKey($runId));
+
+        return is_array($raw) ? $raw : [];
+    }
+
+    /**
+     * @param array<string, mixed> $decisions tool call id => decision
+     */
+    public function saveDecisions(string $runId, array $decisions): void
+    {
+        $key = $this->decisionsKey($runId);
+        if ($decisions === []) {
+            $this->store->delete($key);
+
+            return;
+        }
+        $this->store->set($key, $decisions, $this->ttlSeconds);
+    }
+
+    public function clearDecisions(string $runId): void
+    {
+        $this->store->delete($this->decisionsKey($runId));
     }
 
     public function lockingEnabled(): bool
@@ -219,6 +261,7 @@ final class CheckpointStore
         }
 
         $this->store->delete($key);
+        $this->store->delete($this->decisionsKey($runId));
         $this->removeFromPendingIndex($runId);
     }
 

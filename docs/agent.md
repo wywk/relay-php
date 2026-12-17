@@ -373,6 +373,8 @@ use Relay\Agent\SubAgentTool;
 - [离线示例](../examples/agent.php) — 无需 API key 的完整循环演示
 - [离线示例（会话持久化）](../examples/agent-session.php) — `Session` 跨 run 续聊、工具消息还原、system 不重复
 - [断点续跑与延迟审批](./checkpointing.md) — `CheckpointStore`、`runResumable()` / `resumeRun()`、`defer_approvals`、`SubAgentTool`
+- [异步审批队列](./approval-queue.md) — `ApprovalQueue`、`approval_timeout`、审批决策存储与后台恢复（v2.10.0）
+- [多 Agent 编排](./multi-agent.md) — `CancellationToken` 取消、`AgentPipeline` 顺序流水线、`AgentTeam` 主管-工作者（v2.10.0）
 - [离线示例（延迟审批）](../examples/approval-flow.php) — 暂停 → 人工决策 → 恢复执行
 - [离线示例（子 Agent）](../examples/subagent.php) — 把内层 AgentRunner 包成工具交给外层
 - [MCP 客户端](./mcp.md) — 用 `McpToolBridge` 把 MCP server 的工具注册进 `AgentRunner`

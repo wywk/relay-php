@@ -25,7 +25,7 @@ final class AgentResult
     /** @var list<string> tool results, positionally aligned with $toolCalls */
     public array $toolResults;
 
-    /** @var string 'answer' | 'loop' | 'max_turns' | 'awaiting_approval' */
+    /** @var string 'answer' | 'loop' | 'max_turns' | 'awaiting_approval' | 'cancelled' */
     public string $stopReason;
 
     /** @var array{prompt_tokens: int, completion_tokens: int, total_tokens: int} */

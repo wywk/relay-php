@@ -62,6 +62,13 @@ final class AgentRunCheckpoint
     public array $pendingOutputs;
 
     /**
+     * Absolute Unix timestamp (seconds, float) after which the pending
+     * approvals expire and are treated as rejected. Null when no timeout was
+     * configured or the run is not awaiting approval.
+     */
+    public ?float $pendingDeadline;
+
+    /**
      * @param list<Message>        $messages
      * @param list<ToolCall>       $calls
      * @param list<string>         $results
@@ -69,6 +76,7 @@ final class AgentRunCheckpoint
      * @param array{prompt_tokens: int, completion_tokens: int, total_tokens: int} $usage
      * @param list<ToolCall>       $pendingCalls
      * @param list<string|null>    $pendingOutputs
+     * @param float|null           $pendingDeadline
      */
     public function __construct(
         array $messages = [],
@@ -80,7 +88,8 @@ final class AgentRunCheckpoint
         string $status = self::STATUS_RUNNING,
         array $pendingCalls = [],
         bool $pendingRepeated = false,
-        array $pendingOutputs = []
+        array $pendingOutputs = [],
+        ?float $pendingDeadline = null
     ) {
         $this->messages = array_values($messages);
         $this->completedTurns = max(0, $completedTurns);
@@ -97,11 +106,29 @@ final class AgentRunCheckpoint
             $pendingOutputs = array_fill(0, count($this->pendingCalls), null);
         }
         $this->pendingOutputs = $pendingOutputs;
+        $this->pendingDeadline = $pendingDeadline;
     }
 
     public function isAwaitingApproval(): bool
     {
         return $this->status === self::STATUS_AWAITING_APPROVAL;
+    }
+
+    /**
+     * True when the run is awaiting approval and its approval deadline has
+     * passed. An expired checkpoint must fail closed: decisions (even
+     * explicit approvals) are ignored and every pending call is rejected.
+     *
+     * @param float|null $now Unix timestamp in seconds; defaults to current time
+     */
+    public function isApprovalExpired(?float $now = null): bool
+    {
+        if (! $this->isAwaitingApproval() || $this->pendingDeadline === null) {
+            return false;
+        }
+        $now = $now ?? microtime(true);
+
+        return $now >= $this->pendingDeadline;
     }
 
     /**
@@ -123,6 +150,7 @@ final class AgentRunCheckpoint
             'pending_calls' => self::encodeCalls($this->pendingCalls),
             'pending_repeated' => $this->pendingRepeated,
             'pending_outputs' => array_values($this->pendingOutputs),
+            'pending_deadline' => $this->pendingDeadline,
         ];
     }
 
@@ -181,6 +209,11 @@ final class AgentRunCheckpoint
             throw new RelayException('Agent checkpoint has misaligned pending tool outputs.');
         }
 
+        $pendingDeadline = null;
+        if (isset($data['pending_deadline']) && is_numeric($data['pending_deadline'])) {
+            $pendingDeadline = (float) $data['pending_deadline'];
+        }
+
         return new self(
             $messages,
             isset($data['completed_turns']) ? (int) $data['completed_turns'] : 0,
@@ -191,7 +224,8 @@ final class AgentRunCheckpoint
             $status,
             $pendingCalls,
             (bool) ($data['pending_repeated'] ?? false),
-            $pendingOutputs
+            $pendingOutputs,
+            $pendingDeadline
         );
     }
 
