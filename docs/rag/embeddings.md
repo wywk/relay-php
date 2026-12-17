@@ -121,3 +121,45 @@ $request = Prompt::chat(
 );
 echo $relay->chat(['deepseek'], $request)->content;
 ```
+
+## 七、可靠性包装：`ReliableEmbedder`（v2.8.0）
+
+`embedder()` 本身只做一次 HTTP 调用；入库 / 语义缓存遇到一次 429、超时或 5xx 就会整体失败。`ReliableEmbedder` 给它加上和 chat 网关同一套韧性：
+
+```php
+use Relay\RelayFactory;
+
+$embedder = RelayFactory::embedder([
+    'type' => 'reliable',
+    'providers' => [                        // 必填：EmbeddingProvider 实例或 embedder() 配置数组
+        ['name' => 'primary', 'api_key' => getenv('SILICONFLOW_API_KEY'),
+         'base_uri' => 'https://api.siliconflow.cn/v1', 'model' => 'BAAI/bge-m3'],
+        ['name' => 'backup',  'api_key' => getenv('DASHSCOPE_API_KEY'),
+         'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model' => 'text-embedding-v3'],
+    ],
+    'max_retries'        => 2,              // 每个 provider 最多尝试 max_retries + 1 次
+    'retry_delay_ms'     => 300,
+    'retry_strategy'     => 'linear',       // linear | exponential | 配置数组 | RetryStrategy | callable(attempt, error): int
+    'max_retry_after_ms' => 0,              // 429 Retry-After 上限，0 = 不限
+    'failure_threshold'  => 0,              // 0 关闭熔断；>0 启用（每个 provider 独立三态熔断器）
+    'reset_timeout_ms'   => 30000,
+    'circuit_store'      => 'redis',        // 可选：CacheStore 实例或 CacheStoreFactory 规格，跨进程共享熔断状态
+    'on_retry'           => function (string $provider, int $attempt, \Throwable $e, int $delayMs): void {},
+    'on_fallback'        => function (string $from, ?string $to, \Throwable $e): void {},
+    'logger'             => $psr3Logger,
+]);
+```
+
+手动构造：`new ReliableEmbedder([$primary, $backup], $options)`。返回的内层 `EmbeddingResponse` 原样保留（含实际生效的 `provider` / `model` / `usage`），`name()` 为 `reliable:<name1>,<name2>`。
+
+行为要点：
+
+- **重试与降级**：按 provider 顺序尝试；每个 provider 失败后按 `RetryStrategy` 等待并重试，预算耗尽后切下一个；`on_retry` / `on_fallback` 钩子异常被吞掉，不影响主流程。
+- **429 优先**：`RateLimitException` 带 `retryAfterMs` 时永远使用服务端时间（受 `max_retry_after_ms` 钳制），否则才走策略。
+- **不重试的错误**：`AuthenticationException`（401/403）与 `InvalidRequestException`（其他 400）重试不会变好，**同一 provider 直接放弃**、降级到下一个。
+- **熔断**：`failure_threshold > 0` 时每个 provider 一个 `CircuitBreaker`（键 `relay:embedder.breaker.<provider>`，可经 `circuit_store` 跨进程持久化）；打开后跳过该 provider 直接降级；冷却后放行单个探测请求，成功即关闭、失败重新打开。
+- **失败语义**：全部失败时抛出**最后一个原始异常**（保留 `ProviderException` 子类）；全部被熔断抛 `RelayException('All embedding providers are currently circuit-broken.')`。
+- **输入校验**：空 `texts` 直接返回空响应、不发请求；非字符串元素抛 `RelayException`；构造时校验 providers 非空、名称唯一、`circuit_store` 类型与 `retry_strategy` 合法性。
+- `knowledgeBase()` / `semanticRetriever()` / `'semantic_cache'` 的 `embedder` 配置直接支持 `['type' => 'reliable', ...]`，无需额外接线。
+
+离线示例：[`examples/reliable-embedder.php`](../../examples/reliable-embedder.php)。

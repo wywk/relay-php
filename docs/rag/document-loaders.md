@@ -7,8 +7,8 @@
 文件/目录 ──loader──> list<Document> ──splitter──> chunks ──embed──> 向量库
 ```
 
-Text / Markdown / HTML / Directory 四种加载器**零第三方依赖**（纯 PHP 字符串处理）；loader 负责**按结构切**
-（标题层级 / HTML 块），splitter 只兜底处理超长段。PDF / DOCX 由 v2.6.0 的可选依赖桥接提供。
+Text / Markdown / HTML / JSON / JSONL / CSV / Directory **零第三方依赖**（纯 PHP 字符串处理）；loader 负责**按结构切**
+（标题层级 / HTML 块 / 记录），splitter 只兜底处理超长段。PDF / DOCX 由 v2.6.0 的可选依赖桥接提供。
 
 ## 一、加载器一览
 
@@ -17,9 +17,12 @@ Text / Markdown / HTML / Directory 四种加载器**零第三方依赖**（纯 P
 | `text` | `TextLoader` | 文件路径 | 整个文件一个 Document，metadata 带 `source` |
 | `markdown` | `MarkdownLoader` | 文件路径 | 按 ATX 标题（#..######）切分，front matter 并入 metadata |
 | `html` | `HtmlLoader` | 文件路径 | 剥 script/style/注释/标签，实体解码，`<title>` 进 metadata |
-| `directory` | `DirectoryLoader` | 目录路径 | 递归遍历，按扩展名分发到上面三种；未知扩展名跳过 |
+| `directory` | `DirectoryLoader` | 目录路径 | 递归遍历，按扩展名分发到已配置的类型；未知扩展名跳过 |
 | `pdf` | `PdfLoader` | 文件路径 | 可选依赖桥接：按页拆 Document（`page` / `page_count`），自动选 smalot 或 pdftotext CLI |
 | `docx` | `DocxLoader` | 文件路径 | 可选依赖桥接：桥接 phpoffice/phpword，整篇输出纯文本 |
+| `json` | `JsonLoader` | 文件路径 | 每条记录一个 Document：`key: value` 行；支持 `text_field` / `id_field` / `metadata_fields` |
+| `jsonl` | `JsonLoader` | 文件路径 | 每行一个 JSON 值（别名 `ndjson`）；错误报告行号 |
+| `csv` | `CsvLoader` | 文件路径 | 每行一个 Document；表头规范化、`delimiter`、GBK 转 UTF-8、`text_fields` |
 
 MarkdownLoader 的分段元数据（检索结果可直接引用）：
 
@@ -94,6 +97,7 @@ category: 售后
 
 - 默认扩展名映射：`md`/`markdown` → markdown，`html`/`htm` → html，
   `txt`/`text` → text；其他扩展名（图片、附件）静默跳过
+- 显式映射可用 `pdf` / `docx` / `json` / `jsonl` / `csv`（v2.8.0 起 `DirectoryLoader` 这些类型都能分发）
 - `recursive => false` 只扫顶层
 - 输出按 `source` + `section_index` 排序，入库顺序确定
 - 自定义扩展名映射时未列出的扩展名会被跳过（不是 fallback 到默认表）
@@ -154,8 +158,67 @@ $loader = new DirectoryLoader([
 
 > 自定义解析器只需实现 `DocumentLoader` 的 `load(string $source): list<Document>`，或直接给 loader 传 `extractor`。
 
-## 七、相关文档
+## 七、JSON / JSONL / CSV（v2.8.0）
+
+结构化数据（FAQ 导出、商品表、工单）直接入库。`JsonLoader` 与 `CsvLoader` 共用同一套记录渲染规则（`StructuredRecordText`）：每个非空字段一行 `key: value`；嵌套值渲染为紧凑 JSON（`JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES`）；空字符串 / null 跳过。每个 Document 的 metadata 自动带 `source` 与 `record_index`（JSON，0-based）或 `row_index`（CSV，1-based 数据行）。
+
+### JsonLoader
+
+```php
+use Relay\RelayFactory;
+
+$loader = RelayFactory::documentLoader([
+    'type' => 'json',                 // json | jsonl | ndjson
+    'metadata' => ['category' => 'faq'],
+    'text_field' => 'answer',         // 该字段作为正文；缺省时整条记录渲染为 "key: value" 行
+    'id_field' => 'id',               // 写入 metadata['id']
+    'metadata_fields' => ['title'],   // 指定字段复制到 metadata
+    // 'format' => 'auto',            // auto | json | jsonl（jsonl/ndjson 类型会强制 jsonl）
+]);
+$docs = $loader->load('/path/to/faq.json');
+```
+
+- 顶层 JSON 数组 → 每条记录一个 Document；单个对象 → 一个 Document；标量数组 → 每个标量一个 Document。
+- JSONL 每个非空行解析一个 JSON 值；空行跳过；解析失败报具体行号与文件路径。
+- 自动去除 UTF-8 BOM；空输入返回 `[]`；`text_field` 缺失、非法 JSON、不可读文件均抛 `RelayException`。
+- 内容为空的记录跳过（`record_index` 仅在产出的 Document 上连续编号）。
+
+### CsvLoader
+
+```php
+$loader = RelayFactory::documentLoader([
+    'type' => 'csv',
+    'delimiter' => ',',               // 支持 ';'、"\t" 等单字符
+    'enclosure' => '"',
+    'escape' => '\\',
+    'header' => true,                 // false 时列名为 column_1..
+    'input_encoding' => 'UTF-8',      // GBK / GB18030 等自动转 UTF-8
+    'text_fields' => ['title', 'note'], // 只渲染这些列（按给定顺序）；缺省所有列
+    'id_field' => 'id',               // 写入 metadata['id']
+    'metadata_fields' => ['title'],   // 指定列复制到 metadata
+    'skip_empty' => true,             // 跳过全空行
+]);
+$docs = $loader->load('/path/to/tickets.csv');
+```
+
+- 表头单元格 trim；空表头规范化为 `column_N`；重复表头依次加 `_2`、`_3` 后缀。
+- 短行补空、长行截断（忽略多余字段）；带引号的多行值由 `fgetcsv` 正确处理；UTF-8 BOM 自动剥离；全空行跳过但仍计入 `row_index`。
+- `text_fields` / `id_field` / `metadata_fields` 引用不存在的列会在读取时抛 `RelayException`；`delimiter` / `enclosure` 必须是单字符。
+- `input_encoding` 非 UTF-8 时先把整个文件转码到 UTF-8 再解析（依赖 mbstring 或 iconv）。
+
+**DirectoryLoader**：默认扩展名映射不变（仍是 md/html/txt）；需要扫描目录中的结构化文件时显式配置：
+
+```php
+$loader = new DirectoryLoader([
+    'md' => 'markdown', 'json' => 'json', 'jsonl' => 'jsonl', 'csv' => 'csv',
+]);
+```
+
+离线示例：[`examples/structured-loaders.php`](../../examples/structured-loaders.php)。
+
+## 八、相关文档
 
 - [知识库问答](./knowledge-base.md) — 入库后的检索与生成
 - [Milvus 部署](./milvus-deployment.md) — 向量库部署
 - [离线示例](../../examples/document-loaders.php) — 无需 API key 直接跑
+- [离线示例（结构化加载）](../../examples/structured-loaders.php) — JSON / JSONL / CSV / GBK 转码

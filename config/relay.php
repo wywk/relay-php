@@ -87,6 +87,9 @@ return [
     //     'ttl' => 3600,
     //     'prefix' => 'relay.response.',
     //     'allow_any_temperature' => false,
+    //     // 'chat_json' => true,            // v2.8.0: cache chatJson() (default off)
+    //     // 'stream' => true,               // v2.8.0: cache/replay stream() (default off)
+    //     // 'stream_replay_chunk_size' => 200,
     // ],
 
     // Optional: JSON auto-repair for chatJson(). Locally cleans markdown fences,
@@ -196,6 +199,17 @@ return [
     //     'name' => 'ollama',
     //     'base_uri' => 'http://127.0.0.1:11434',
     //     'model' => 'bge-m3',
+    // ],
+    // Reliable embedding wrapper (v2.8.0): retry + fallback + optional circuit breaker.
+    // 'embedder' => [
+    //     'type' => 'reliable',
+    //     'providers' => [
+    //         ['name' => 'primary', 'api_key' => 'sk-...', 'base_uri' => 'https://api.siliconflow.cn/v1', 'model' => 'BAAI/bge-m3'],
+    //         ['name' => 'backup', 'api_key' => 'sk-...', 'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model' => 'text-embedding-v3'],
+    //     ],
+    //     'max_retries' => 2,
+    //     'failure_threshold' => 0,       // >0 enables the per-provider circuit breaker
+    //     // 'circuit_store' => 'redis',
     // ],
 
     // Semantic cache: embed the query, find the nearest cached query in a

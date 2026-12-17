@@ -32,9 +32,11 @@ $relay = RelayFactory::fromArray([
     'circuit_store' => ['type' => 'redis', 'host' => '127.0.0.1'],  // 可选：熔断状态跨请求共享
     'max_retry_after_ms' => 60000,  // 可选：429 Retry-After 上限，0 = 不限
     'auto_trim' => true,            // 可选：上下文超长时裁剪历史并重试（见 reliability.md）
-    'response_cache' => [           // 可选：chat() 精确响应缓存（见 response-cache.md）
+    'response_cache' => [           // 可选：精确响应缓存（见 response-cache.md）
         'store' => 'redis',
         'ttl' => 3600,
+        // 'chat_json' => true,     // v2.8.0：缓存 chatJson() 结果（默认关闭）
+        // 'stream' => true,        // v2.8.0：缓存并回放 stream()（默认关闭）
     ],
     'timeout' => 30,
     'middleware' => [
@@ -64,7 +66,7 @@ $response = $relay->chat($chain, $request);
 | `max_retry_after_ms` | `int` | `0`（不限） | 429 服务端 `Retry-After` 提示的毫秒上限，防止异常长等待挂死请求 |
 | `json_repair` | `bool\|array` | `false`（关闭） | `chatJson()` 的 JSON 自动修复：本地清洗 + 可选 repair prompt 回灌，见 [getting-started](./getting-started.md#结构化输出) |
 | `auto_trim` | `bool\|array` | `false`（关闭） | 上下文超长时自动裁剪历史并重试：`true` 或 `['max_attempts' => 2, 'trimmer' => callable]`，见 [reliability.md](./reliability.md) 第九节 |
-| `response_cache` | `ResponseCache\|CacheStore\|array` | `null`（关闭） | `chat()` 精确响应缓存：`['store' => CacheStoreFactory 规格, 'ttl' => 3600, 'prefix' => 'relay.response.', 'allow_any_temperature' => false]`，见 [response-cache.md](./response-cache.md) |
+| `response_cache` | `ResponseCache\|CacheStore\|array` | `null`（关闭） | 精确响应缓存：`['store' => CacheStoreFactory 规格, 'ttl' => 3600, 'prefix' => 'relay.response.', 'allow_any_temperature' => false, 'chat_json' => false, 'stream' => false, 'stream_replay_chunk_size' => 200]`；`chat_json` / `stream` 默认关闭，见 [response-cache.md](./response-cache.md) |
 | `timeout` | `float` | `30.0` | 请求总超时秒数（流式也算在内），交给内建 cURL 或你传入的 client |
 | `middleware` | `list<mixed>` | `[]` | 中间件管道，按顺序应用，见下节 |
 | `guards` | `list<mixed>` | `[]` | 限流 / 预算护栏：`['type' => 'rate_limit'\|'budget', ...]` 或 `Guard` 实例，见 [guardrails.md](./guardrails.md) |
@@ -127,7 +129,7 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 `new Relay(maxRetries, retryDelayMs, ?LoggerInterface, failureThreshold, resetTimeoutMs, ?RetryStrategy)` 与配置键一一对应；provider、middleware、guards、hooks 只能通过 `addProvider` / `addMiddleware` / `addGuard` / `onRetry` / `onFallback` 运行时注册；`auto_trim` 与 `response_cache` 分别用 `autoTrim($config)` / `responseCache(new ResponseCache($store, $options))` 挂到手动构造的实例上。手动构造适合一次性脚本，生产建议统一走 `RelayFactory`。
 
 - `auto_trim`：`true` 或 `['max_attempts' => 2, 'trimmer' => callable(array $messages, int $round): array]`；细节与裁剪规则见 [reliability.md](./reliability.md) 第九节。
-- `response_cache`：`ResponseCache` 实例、`CacheStore` 实例，或 `['store' => CacheStoreFactory 规格, 'ttl' => ?int, 'prefix' => string, 'allow_any_temperature' => bool]`；细节与边界见 [response-cache.md](./response-cache.md)。
+- `response_cache`：`ResponseCache` 实例、`CacheStore` 实例，或 `['store' => CacheStoreFactory 规格, 'ttl' => ?int, 'prefix' => string, 'allow_any_temperature' => bool, 'chat_json' => bool, 'stream' => bool, 'stream_replay_chunk_size' => int]`；v2.8.0 的 `chat_json` / `stream` 默认关闭，批量失效用 `forgetAll()` / `forgetModel()` / `forgetChain()`；细节与边界见 [response-cache.md](./response-cache.md)。
 
 ## `retrieval_cache`（RAG 检索缓存）
 
@@ -243,7 +245,7 @@ $retriever = $kb->retriever();    // 标准 Retriever，可套任何缓存层
 
 | 键 | 适用类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `type` | 全部 | `'text'` | `'text'` / `'markdown'` / `'html'` / `'pdf'` / `'docx'` / `'directory'`（别名 `txt` `md` `word` `dir`） |
+| `type` | 全部 | `'text'` | `'text'` / `'markdown'` / `'html'` / `'pdf'` / `'docx'` / `'json'` / `'jsonl'` / `'csv'` / `'directory'`（别名 `txt` `md` `word` `ndjson` `dir`） |
 | `metadata` | 全部 | `[]` | 合并进每个 Document 的元数据（如 `['category' => 'docs']`） |
 | `loader` | 全部 | — | 直接传 `DocumentLoader` 实例，其余键忽略 |
 | `recursive` | `directory` | `true` | 是否递归子目录 |
@@ -253,8 +255,40 @@ $retriever = $kb->retriever();    // 标准 Retriever，可套任何缓存层
 | `pdftotext_bin` | `pdf` | `'pdftotext'` | pdftotext CLI 路径或命令名 |
 | `timeout` | `pdf` | `30` | pdftotext CLI 超时秒数 |
 | `extractor` | `pdf` / `docx` | — | 自定义提取 callable，优先于 driver（测试或换其他解析库） |
+| `format` | `json` | `'auto'` | `auto` / `json` / `jsonl` |
+| `text_field` | `json` / `jsonl` | — | 指定字段作为正文（缺省整条记录渲染为 `key: value` 行） |
+| `text_fields` | `csv` | 全部列 | 只渲染这些列（按给定顺序） |
+| `id_field` | `json` / `jsonl` / `csv` | — | 写入 `metadata['id']` |
+| `metadata_fields` | `json` / `jsonl` / `csv` | `[]` | 指定字段/列复制到 metadata |
+| `delimiter` / `enclosure` / `escape` | `csv` | `,` / `"` / `\` | 单字符分隔符、包裹符、转义符 |
+| `header` | `csv` | `true` | false 时列名为 `column_1..` |
+| `input_encoding` | `csv` | `'UTF-8'` | 如 `GBK` / `GB18030`，自动转 UTF-8 |
+| `skip_empty` | `csv` | `true` | 跳过全空行 |
 
 ```php
 $loader = RelayFactory::documentLoader(['type' => 'directory', 'metadata' => ['category' => 'faq']]);
 $kb->ingest($loader->load('/path/to/docs'));
 ```
+
+## `embedder()` 可靠性包装（v2.8.0）
+
+`RelayFactory::embedder(['type' => 'reliable', 'providers' => [...]])` 会构建 `ReliableEmbedder`：按顺序重试与降级、429 `Retry-After`（可钳制）、401/400 不重试同 provider、可选熔断与跨进程状态；`knowledgeBase()` / `semanticRetriever()` / `'semantic_cache'` 的 `embedder` 配置直接支持该形态。
+
+```php
+'embedder' => [
+    'type' => 'reliable',
+    'providers' => [
+        ['name' => 'primary', 'api_key' => 'sk-...', 'base_uri' => 'https://api.siliconflow.cn/v1', 'model' => 'BAAI/bge-m3'],
+        ['name' => 'backup', 'api_key' => 'sk-...', 'base_uri' => 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'model' => 'text-embedding-v3'],
+    ],
+    'max_retries' => 2,
+    'retry_delay_ms' => 300,
+    'retry_strategy' => 'exponential',  // 或 'linear' / 配置数组 / RetryStrategy / callable
+    'max_retry_after_ms' => 60000,
+    'failure_threshold' => 5,           // 0 = 关闭熔断
+    'reset_timeout_ms' => 30000,
+    'circuit_store' => 'redis',         // 可选：跨进程共享熔断状态
+],
+```
+
+完整参数与行为规则见 [docs/rag/embeddings.md](./rag/embeddings.md#七可靠性包装reliableembeddev280)。

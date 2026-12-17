@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.8.0] - 2026-12-17
+
+### Added — 响应缓存扩展、Embedding 可靠性包装、JSON / CSV 加载器
+
+- **ResponseCache 扩展（默认关闭）**：`Relay\Cache\ResponseCache` 新增构造选项 `chat_json`（bool，默认 false）、`stream`（bool，默认 false）、`stream_replay_chunk_size`（int，默认 200）与 `prefix()` / `chatJsonEnabled()` / `streamEnabled()` / `streamReplayChunkSize()` / `chatJsonKey()` / `getJson()` / `putJson()`。
+  - `Relay::chatJson()` 在 Middleware + `withJsonSchema()` 之后查缓存：命中直接返回已校验数据（跳过上游与熔断，trace 记 `cache_hit`、`providerUsed = 'cache'`、`usage = null`），成功路径才写入（含 repair 合并后的 usage 元信息）；`chat_json` 键含独立 `kind` 维度与 chat 键隔离；坏条目当 miss；store 异常 fail-open（`relay.cache.error` 的 `op = get_json` / `put_json`）。
+  - `Relay::stream()` 命中缓存时合成 `StreamDelta` 序列回放（reasoning / content 按块、toolCalls 还原为 `toolCallDeltas`、末尾带 `finishReason` / `usage` / `provider`），`streamResponse()` / `AI::askStream()` / `AgentRunner::runStreamed()` 自动受益；未命中时随流累积 content / reasoning / toolCalls / usage 并在**完整消费后**写入（提前 `break` 或异常不写）；stream 与 chat 共用同一个键可互相命中。
+  - **批量失效**：`put` / `putJson` 在 `<prefix>__index` 维护 `kind` / `model` / `chain` 索引；新增 `forgetAll()` / `forgetModel()` / `forgetChain()` 返回删除数，`forget()` 同时删除该请求的 chat 与 chat_json 键；索引损坏视为空、非原子（丢失条目按 TTL 过期）。
+  - `RelayFactory` 的 `response_cache` 配置透传上述选项（无需额外白名单）。
+- **`Relay\Providers\ReliableEmbedder`**：包装一个或多个 `EmbeddingProvider`（可用 `RelayFactory::embedder(['type' => 'reliable', 'providers' => [...]])` 构建，`knowledgeBase()` / `semanticRetriever()` / `semantic_cache` 直接可用）。
+  - 每个 provider 最多尝试 `max_retries + 1` 次，`retry_delay_ms` / `retry_strategy`（`linear` / `exponential` / 配置数组 / `RetryStrategy` / callable）控制退避；429 `Retry-After` 优先并受 `max_retry_after_ms` 钳制。
+  - `AuthenticationException` / `InvalidRequestException` 不在同一 provider 重试、直接降级；其他失败重试。
+  - 可选每 provider 三态熔断（`failure_threshold` > 0，`reset_timeout_ms`，`circuit_store` 复用 `CacheStore` 跨进程持久化，键 `relay:embedder.breaker.<name>`）；全部熔断抛 `RelayException`，全部失败抛出最后一个原始异常。
+  - 钩子 `on_retry` / `on_fallback`（异常被吞）、`logger`、测试用 `clock` / `sleep`；空 `texts` 不发请求；构造校验 providers 非空 / 名称唯一 / 选项合法性
+- **`Relay\Retrieval\JsonLoader`**（`type = json` / `jsonl` / `ndjson`）：顶层 JSON 数组逐条、单对象、标量数组；JSONL 逐行解析（空行跳过、错误报行号）；UTF-8 BOM 去除；`format` / `text_field` / `id_field` / `metadata_fields`；记录渲染为 `key: value` 行（嵌套值紧凑 JSON），metadata 带 `source` / `record_index`；空内容记录跳过；`text_field` 缺失或非法 JSON 抛 `RelayException`。
+- **`Relay\Retrieval\CsvLoader`**（`type = csv`）：`fgetcsv` 逐行解析；`delimiter` / `enclosure` / `escape` / `header`（false → `column_N`）/ `input_encoding`（GBK 等先整体转 UTF-8）/ `text_fields` / `id_field` / `metadata_fields` / `skip_empty`；表头 trim、空表头规范化、重复表头 `_2`/`_3`；短行补空、长行截断；BOM 剥离；引号内换行保留；`row_index` 1-based；未知列抛 `RelayException`。
+- **`Relay\Retrieval\StructuredRecordText`**：JsonLoader 与 CsvLoader 共用的记录渲染器（`key: value` 行、嵌套 JSON、跳过空值）。
+- **`DirectoryLoader`**：`loaderFor()` 补齐已支持类型的显式分发：`md` / `txt` / `pdf` / `docx` / `json` / `jsonl` / `csv`（默认扩展名映射保持不变，仍只扫 md/html/txt）。
+- **`RelayFactory::documentLoader()`** 新增 `json` / `jsonl` / `ndjson` / `csv` 类型及选项透传；`embedder()` 新增 `type = reliable`；`config/relay.php` 同步注释示例。
+- **测试与示例**：新增 `tests/ResponseCacheExtTest.php`（10 用例 / 84 断言）、`tests/ReliableEmbedderTest.php`（12 用例 / 56 断言）、`tests/StructuredLoaderTest.php`（12 用例 / 76 断言）；新增离线示例 `examples/response-cache-ext.php`、`examples/reliable-embedder.php`、`examples/structured-loaders.php`；文档更新 `docs/response-cache.md`（第 6 节）、`docs/rag/embeddings.md`（第七节）、`docs/rag/document-loaders.md`（第七节）、`docs/configuration.md`、中英 README。全量 **708 tests / 2730 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.7.0] - 2026-12-17
 
 ### Added — MCP Phase 3：双向请求回调、取消与 HTTP GET SSE 轮询

@@ -109,11 +109,25 @@ final class DirectoryLoader implements DocumentLoader
 
         switch ($type) {
             case 'markdown':
+            case 'md':
                 return new MarkdownLoader($this->metadata);
             case 'html':
                 return new HtmlLoader($this->metadata);
             case 'text':
+            case 'txt':
                 return new TextLoader($this->metadata);
+            case 'pdf':
+                return new PdfLoader($this->metadata);
+            case 'docx':
+            case 'word':
+                return new DocxLoader($this->metadata);
+            case 'json':
+                return new JsonLoader($this->metadata);
+            case 'jsonl':
+            case 'ndjson':
+                return new JsonLoader($this->metadata, ['format' => 'jsonl']);
+            case 'csv':
+                return new CsvLoader($this->metadata);
             default:
                 throw new RelayException(sprintf('DirectoryLoader: unknown loader type "%s".', $type));
         }

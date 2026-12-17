@@ -1,9 +1,9 @@
 # 对话级响应缓存（`ResponseCache`）
 
-> v2.2.0 新增 · 零新增依赖（复用任意 `CacheStore`）
+> v2.2.0 新增；v2.8.0 扩展 `chatJson()` / `stream()` 回放与批量失效 · 零新增依赖（复用任意 `CacheStore`）
 > 相关：[guardrails.md](./guardrails.md)（命中跳过 Guard）、[observability.md](./observability.md)（`cache_hit` 事件）
 
-检索缓存（`CachedRetriever`）和语义缓存（`SemanticCachedRetriever`）都只缓存**检索结果**；同一个确定性提问反复进来（客服 FAQ、固定前缀的批处理、回归测试），每次仍会重新调一次模型、重新计费。`ResponseCache` 补的是这一层：**对 `Relay::chat()` 的最终回答做精确匹配缓存**。
+检索缓存（`CachedRetriever`）和语义缓存（`SemanticCachedRetriever`）都只缓存**检索结果**；同一个确定性提问反复进来（客服 FAQ、固定前缀的批处理、回归测试），每次仍会重新调一次模型、重新计费。`ResponseCache` 补的是这一层：**对 `Relay::chat()` 的最终回答做精确匹配缓存**，v2.8.0 起还支持可选开启的 `chatJson()` 结果缓存、`stream()` 增量回放与批量失效。
 
 ## 1. 快速上手
 
@@ -17,6 +17,9 @@ $relay = RelayFactory::fromArray([
         'ttl' => 3600,                    // 秒；null = 不过期；默认 3600
         'prefix' => 'relay.response.',    // 可选：键前缀（多租户可各自加前缀）
         'allow_any_temperature' => false, // 默认 false：只缓存显式 temperature <= 0 的请求
+        'chat_json' => false,             // v2.8.0：缓存 chatJson() 结果（默认关闭）
+        'stream' => false,                // v2.8.0：缓存并回放 stream()（默认关闭）
+        'stream_replay_chunk_size' => 200,// 回放时每个增量块的字符数
     ],
 ]);
 ```
@@ -75,12 +78,56 @@ $trace->providerUsed;      // 命中时为 'cache'
 
 - **fail-open**：缓存 store 的读 / 写异常会被吞掉并记一条 `relay.cache.error`（`op` 为 `get` / `put`），请求照常走 provider——缓存故障绝不影响主流程。
 - **坏条目当作 miss**：store 里被篡改或格式不对的条目解码返回 `null`，随后被正常响应覆盖。
-- **`forget()`**：可按 `(chain, request)` 精确删除一条；`CacheStore` 本身也能按 `prefix` 用外部工具清理。
+- **`forget()`**：可按 `(chain, request)` 精确删除 chat 与 chatJson 两个键；批量失效见下一节。
 - **共享存储的租户隔离**：键只包含请求内容本身，不包含用户身份。不同租户若会问到完全相同的问题、且答案应按权限区分，请把租户上下文写进 system prompt，或用不同的 `prefix` 区分——否则会互相命中。
+
+## 6. v2.8.0 扩展：chatJson、stream 回放、批量失效
+
+三项能力默认全部关闭，保持 v2.2 以来的行为不变，按需显式开启：
+
+```php
+'response_cache' => [
+    'store' => 'redis',
+    'chat_json' => true,               // chatJson() 命中/写入
+    'stream' => true,                  // stream() 命中/写入
+    'stream_replay_chunk_size' => 200, // 回放增量块大小（字符）
+],
+```
+
+### 6.1 `chatJson()` 缓存
+
+- 在 Middleware 与 `withJsonSchema()` 之后、provider 循环之前查缓存；命中直接返回已校验的 `data`，跳过上游与熔断，trace 记 `cache_hit`（`providerUsed = 'cache'`、`usage = null`）。
+- 键包含独立的 `kind = chat_json` 维度，与 `chat()` 的键隔离；仍遵守 `temperature <= 0` 策略（`allow_any_temperature` 同样生效）。
+- 只在成功解码并通过 Schema 校验后写入：存 `data` + 最终 `ChatResponse` 元信息（含 repair 轮次合并后的 usage）。失败、Schema 不合法、坏条目均不缓存/当 miss。
+- store 异常 fail-open，日志记 `relay.cache.error`（`op = get_json` / `put_json`）。
+
+### 6.2 `stream()` 缓存回放
+
+- **与 `chat()` 共用同一个键**：stream 完成后把组装出的完整 `ChatResponse`（content、reasoning、toolCalls、usage、finishReason、provider）写入缓存；之后 `chat()` 也可直接命中，反之 `chat()` 的缓存条目也能被 `stream()` 回放。
+- 命中时在进入 provider 循环前生成合成 `StreamDelta` 序列：
+  - `reasoning` 单独按 `stream_replay_chunk_size` 切片回放；
+  - `content` 按块回放（首块带 `role = assistant`）；
+  - `toolCalls` 还原为 `toolCallDeltas`（`index` / `id` / `function.name` / `function.arguments`），`streamResponse()` 端组装结果与原响应一致；
+  - 末尾一个终止 delta 带 `finishReason` / `usage` / `provider`。
+- **只在流被完整消费时写入**：消费者中途 `break` 或上游异常都不写缓存，避免半截输出被记住。
+- trace 在回放结束后记 `cache_hit`（`providerUsed = 'cache'`、`usage = null`）；日志 `relay.cache.hit`（`operation = stream`）。
+
+### 6.3 批量失效（索引方案）
+
+`CacheStore` 没有 scan 能力，因此 `put` / `putJson` 会在 `prefix + '__index'` 维护一个键索引（记录 `kind`、`model`、`chain`）；索引读写是 best-effort 且非原子——极窄并发下可能漏记条目，遗漏条目会按 TTL 自然过期。索引损坏视为空，不阻断请求。
+
+```php
+$cache->prefix();                          // 当前键前缀
+$cache->forgetAll();                       // 清空当前 prefix 下所有已登记条目，返回删除数
+$cache->forgetModel('deepseek-chat');      // 只清某模型的条目，返回删除数
+$cache->forgetChain(['deepseek', 'qwen']); // 只清某 provider 链（顺序敏感）
+$cache->forget(['deepseek'], $request);    // 同时删除该请求的 chat 与 chat_json 键
+```
 
 ### 明确不做的事（本版本）
 
-- **只缓存 `chat()`**：`stream()` 需要逐块回放与工具调用碎片重组、`chatJson()` 带修复与校验状态、`batch()` 走异步链路，均不走响应缓存；`streamResponse()` / `AgentRunner::runStreamed()` 因此也不命中。
+- **`batch()` 仍不走响应缓存**：异步链路没有接入缓存读写；`chat()` / `chatJson()` / `stream()`（开启对应开关后）各自覆盖。
+- **`chatJson()` 与 `stream()` 默认关闭**：不显式开启时行为与 v2.2 完全一致（只缓存 `chat()`）；`streamResponse()` / `AI::askStream()` / `AgentRunner::runStreamed()` 只在 `stream => true` 时受益。
 - **不做语义相似匹配**：精确匹配键，不做 embedding 相似问法合并（RAG 侧的 `SemanticCachedRetriever` 是独立能力）。
 - **不做自动失效**：模型权重、prompt 模板、知识库内容变化不会自动驱逐旧条目——靠 TTL、换 `prefix` 或手动 `forget()`。
 - **含 `tool_calls` 的响应也会被缓存**：相同输入（temperature=0）会还原出相同的工具调用意图；如果你的工具带副作用，确认「重复同一调用」可接受，或对这类请求绕过缓存。缓存命中时 `finishReason` 仍为 `'tool_calls'`，Agent 循环会照常继续执行工具。
@@ -90,3 +137,4 @@ $trace->providerUsed;      // 命中时为 'cache'
 - [可靠性](./reliability.md) — 重试 / 降级 / 熔断 / 上下文超长自动裁剪
 - [限流与预算护栏](./guardrails.md) — Guard 与缓存命中的关系
 - [离线示例](../examples/response-cache.php) — 第一次调用写缓存、第二次命中 zero spend、temperature=0.7 绕过
+- [离线示例（v2.8.0 扩展）](../examples/response-cache-ext.php) — chatJson 缓存、stream 回放、批量失效

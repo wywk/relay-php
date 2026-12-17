@@ -211,9 +211,12 @@ final class ResponseCacheTest extends TestCase
         $cache = new ResponseCache($spy, ['ttl' => 120, 'prefix' => 'custom.prefix.']);
         $cache->put(['primary'], $request, $response);
 
-        self::assertCount(1, $spy->sets);
-        self::assertSame(120, $spy->sets[0]['ttl']);
-        self::assertStringStartsWith('custom.prefix.', $spy->sets[0]['key']);
+        $mainSets = array_values(array_filter($spy->sets, static function (array $set) {
+            return strpos($set['key'], '__index') === false;
+        }));
+        self::assertCount(1, $mainSets);
+        self::assertSame(120, $mainSets[0]['ttl']);
+        self::assertStringStartsWith('custom.prefix.', $mainSets[0]['key']);
         self::assertNotNull($cache->get(['primary'], $request));
         self::assertSame('stored', $cache->get(['primary'], $request)->content);
 

@@ -34,14 +34,17 @@ use Relay\Providers\AnthropicProvider;
 use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
 use Relay\Providers\OpenAICompatibleProvider;
+use Relay\Providers\ReliableEmbedder;
 use Relay\Retrieval\CacheStoreFactory;
 use Relay\Retrieval\CachedRetriever;
 use Relay\Retrieval\CharacterTextSplitter;
 use Relay\Retrieval\ClosureRetriever;
+use Relay\Retrieval\CsvLoader;
 use Relay\Retrieval\DirectoryLoader;
 use Relay\Retrieval\DocxLoader;
 use Relay\Retrieval\HtmlLoader;
 use Relay\Retrieval\InMemoryVectorStore;
+use Relay\Retrieval\JsonLoader;
 use Relay\Retrieval\MarkdownLoader;
 use Relay\Retrieval\MilvusVectorStore;
 use Relay\Retrieval\PdfLoader;
@@ -83,7 +86,7 @@ use Relay\Retry\LinearRetryStrategy;
  *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
  *     'json_repair' => false,                  // true | ['repair_prompt'=>true,'max_repair_attempts'=>1,'trailing_commas'=>true,...]
  *     'auto_trim' => false,                    // true | ['max_attempts'=>2,'trimmer'=>callable]: shrink history on context-length errors
- *     'response_cache' => null,                // ResponseCache | CacheStore | ['store'=>CacheStoreFactory spec,'ttl'=>3600,'prefix'=>'relay.response.','allow_any_temperature'=>false]
+ *     'response_cache' => null,                // ResponseCache | CacheStore | ['store'=>CacheStoreFactory spec,'ttl'=>3600,'prefix'=>'relay.response.','allow_any_temperature'=>false,'chat_json'=>false,'stream'=>false,'stream_replay_chunk_size'=>200]
  *     'guards' => [                            // call-level guards: rate limiting / spend caps
  *         ['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0,
  *          'store' => ['type' => 'redis', ...], 'per_model' => false],
@@ -536,6 +539,21 @@ final class RelayFactory
      *     'timeout'   => 30,                             // request timeout seconds
      * ]
      *
+     * Reliability wrapper (v2.8.0):
+     * [
+     *     'type'      => 'reliable',
+     *     'providers' => [                             // required, non-empty; each is an
+     *                                                  // EmbeddingProvider or an embedder config
+     *         ['name' => 'primary', 'api_key' => '...', 'base_uri' => '...', 'model' => '...'],
+     *         ['name' => 'backup',  'api_key' => '...', 'base_uri' => '...', 'model' => '...'],
+     *     ],
+     *     'max_retries' => 2, 'retry_delay_ms' => 300,
+     *     'retry_strategy' => 'linear' | 'exponential' | RetryStrategy | callable,
+     *     'max_retry_after_ms' => 0, 'failure_threshold' => 0,
+     *     'reset_timeout_ms' => 30000, 'circuit_store' => ?CacheStore | CacheStoreFactory spec,
+     *     'on_retry' => ?callable, 'on_fallback' => ?callable, 'logger' => ?LoggerInterface,
+     * ]
+     *
      * Any provider exposing an OpenAI-compatible /embeddings endpoint works:
      * OpenAI, Zhipu (embedding-3), SiliconFlow (bge-m3), DashScope, Ollama, etc.
      * DeepSeek has no embeddings endpoint — use it for generation only.
@@ -547,6 +565,36 @@ final class RelayFactory
         $type = isset($config['type']) && is_string($config['type'])
             ? strtolower($config['type'])
             : 'openai';
+
+        if ($type === 'reliable') {
+            $specs = $config['providers'] ?? null;
+            if (! is_array($specs) || $specs === []) {
+                throw new RelayException('Relay config error: reliable embedder requires a non-empty "providers" array.');
+            }
+            $providers = [];
+            foreach (array_values($specs) as $index => $item) {
+                if ($item instanceof EmbeddingProvider) {
+                    $providers[] = $item;
+                } elseif (is_array($item)) {
+                    $providers[] = self::embedder($item);
+                } else {
+                    throw new RelayException(sprintf(
+                        'Relay config error: reliable embedder providers[%d] must be an EmbeddingProvider or a config array.',
+                        $index
+                    ));
+                }
+            }
+
+            $options = $config;
+            unset($options['type'], $options['providers']);
+            if (array_key_exists('circuit_store', $options) && $options['circuit_store'] !== null) {
+                $options['circuit_store'] = $options['circuit_store'] instanceof CacheStore
+                    ? $options['circuit_store']
+                    : CacheStoreFactory::create($options['circuit_store']);
+            }
+
+            return new ReliableEmbedder($providers, $options);
+        }
 
         foreach (['name', 'base_uri', 'model'] as $required) {
             if (! isset($config[$required]) || ! is_string($config[$required]) || trim($config[$required]) === '') {
@@ -996,11 +1044,14 @@ final class RelayFactory
      *
      * Config shape:
      * [
-     *     'type'       => 'text' | 'markdown' | 'html' | 'directory' | 'pdf' | 'docx',  (default 'text')
+     *     'type'       => 'text' | 'markdown' | 'html' | 'directory' | 'pdf' | 'docx' | 'json' | 'jsonl' | 'csv',  (default 'text')
      *     'metadata'   => ['category' => 'docs', ...],                  // merged into every document
      *     // pdf: driver (auto|smalot|pdftotext), split_pages (true), extractor (callable),
      *     //      pdftotext_bin ('pdftotext'), timeout (30.0)
      *     // docx: driver (auto|phpword), extractor (callable)
+     *     // json/jsonl: format (auto|json|jsonl), text_field, id_field, metadata_fields
+     *     // csv: delimiter, enclosure, escape, header (true), input_encoding ('UTF-8'),
+     *     //      text_fields, id_field, metadata_fields, skip_empty (true)
      *     // directory only:
      *     'recursive'  => true,
      *     'extensions' => ['md' => 'markdown', 'txt' => 'text', ...],  // extension => type
@@ -1045,6 +1096,44 @@ final class RelayFactory
                     $metadata,
                     array_intersect_key($config, array_flip(['driver', 'extractor']))
                 );
+            case 'json':
+                return new JsonLoader(
+                    $metadata,
+                    array_intersect_key($config, array_flip([
+                        'format',
+                        'text_field',
+                        'id_field',
+                        'metadata_fields',
+                    ]))
+                );
+            case 'jsonl':
+            case 'ndjson':
+                return new JsonLoader(
+                    $metadata,
+                    array_merge(
+                        array_intersect_key($config, array_flip([
+                            'text_field',
+                            'id_field',
+                            'metadata_fields',
+                        ])),
+                        ['format' => 'jsonl']
+                    )
+                );
+            case 'csv':
+                return new CsvLoader(
+                    $metadata,
+                    array_intersect_key($config, array_flip([
+                        'delimiter',
+                        'enclosure',
+                        'escape',
+                        'header',
+                        'input_encoding',
+                        'text_fields',
+                        'id_field',
+                        'metadata_fields',
+                        'skip_empty',
+                    ]))
+                );
             case 'directory':
             case 'dir':
                 return new DirectoryLoader(
@@ -1057,7 +1146,7 @@ final class RelayFactory
                 );
             default:
                 throw new RelayException(sprintf(
-                    'Relay config error: unknown document loader type "%s" (expected text/markdown/html/pdf/docx/directory).',
+                    'Relay config error: unknown document loader type "%s" (expected text/markdown/html/pdf/docx/json/jsonl/csv/directory).',
                     $type
                 ));
         }

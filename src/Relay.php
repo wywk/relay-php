@@ -21,6 +21,7 @@ use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\JsonSchema;
 use Relay\DTO\Message;
+use Relay\DTO\StreamDelta;
 use Relay\DTO\Usage;
 use Relay\Exceptions\ContextLengthException;
 use Relay\Exceptions\GuardException;
@@ -390,6 +391,114 @@ final class Relay
                 'error' => $e->getMessage(),
             ]);
         }
+    }
+
+    /**
+     * @param list<string> $chain
+     * @return array{data: array<string, mixed>, response: ChatResponse}|null
+     */
+    private function readCachedJson(array $chain, ChatRequest $request): ?array
+    {
+        if ($this->responseCache === null) {
+            return null;
+        }
+        try {
+            return $this->responseCache->getJson($chain, $request);
+        } catch (\Throwable $e) {
+            $this->logger->warning('relay.cache.error', [
+                'op' => 'get_json',
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+    }
+
+    /**
+     * @param list<string> $chain
+     * @param array<string, mixed> $data
+     */
+    private function writeCachedJson(array $chain, ChatRequest $request, array $data, ChatResponse $response): void
+    {
+        if ($this->responseCache === null || ! $this->responseCache->isCacheable($request)) {
+            return;
+        }
+        try {
+            $this->responseCache->putJson($chain, $request, $data, $response);
+        } catch (\Throwable $e) {
+            $this->logger->warning('relay.cache.error', [
+                'op' => 'put_json',
+                'error' => $e->getMessage(),
+            ]);
+        }
+    }
+
+    /**
+     * Synthesize the delta sequence for a cached ChatResponse so stream()
+     * consumers (AI::askStream, streamResponse, AgentRunner::runStreamed) see
+     * the same incremental shape they would get from a live provider.
+     *
+     * @return \Generator<int, StreamDelta>
+     */
+    private function replayCachedDeltas(ChatResponse $cached): \Generator
+    {
+        $provider = $cached->provider;
+        $size = $this->responseCache !== null ? $this->responseCache->streamReplayChunkSize() : 200;
+
+        if ($cached->reasoning !== null && $cached->reasoning !== '') {
+            foreach (self::splitCachedText($cached->reasoning, $size) as $chunk) {
+                yield new StreamDelta(null, null, null, null, $provider, null, $chunk);
+            }
+        }
+
+        if ($cached->content !== '') {
+            $first = true;
+            foreach (self::splitCachedText($cached->content, $size) as $chunk) {
+                yield new StreamDelta($chunk, $first ? 'assistant' : null, null, null, $provider);
+                $first = false;
+            }
+        }
+
+        if ($cached->toolCalls !== []) {
+            $deltas = [];
+            foreach ($cached->toolCalls as $index => $call) {
+                $deltas[] = [
+                    'index' => $index,
+                    'id' => $call->id,
+                    'type' => 'function',
+                    'function' => [
+                        'name' => $call->name,
+                        'arguments' => $call->arguments,
+                    ],
+                ];
+            }
+            yield new StreamDelta(null, null, null, null, $provider, $deltas);
+        }
+
+        yield new StreamDelta(null, null, $cached->finishReason, $cached->usage, $provider);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function splitCachedText(string $text, int $size): array
+    {
+        $size = max(1, $size);
+        $chunks = [];
+
+        if (function_exists('mb_strlen') && function_exists('mb_substr')) {
+            $length = mb_strlen($text, 'UTF-8');
+            for ($offset = 0; $offset < $length; $offset += $size) {
+                $chunks[] = (string) mb_substr($text, $offset, $size, 'UTF-8');
+            }
+        } else {
+            $length = strlen($text);
+            for ($offset = 0; $offset < $length; $offset += $size) {
+                $chunks[] = substr($text, $offset, $size);
+            }
+        }
+
+        return $chunks;
     }
 
     /**
@@ -799,6 +908,32 @@ final class Relay
             $trace->start('stream', $chainNames);
         }
 
+        $streamCacheable = $this->responseCache !== null
+            && $this->responseCache->streamEnabled()
+            && $this->responseCache->isCacheable($request);
+
+        if ($streamCacheable) {
+            $cached = $this->readCachedResponse($chainNames, $request);
+            if ($cached !== null) {
+                $model = $cached->model !== '' ? $cached->model : $request->model;
+                $this->logger->info('relay.cache.hit', [
+                    'model' => $model,
+                    'provider' => $cached->provider,
+                    'operation' => 'stream',
+                ]);
+                foreach ($this->replayCachedDeltas($cached) as $delta) {
+                    yield $delta;
+                }
+                if ($trace !== null) {
+                    $trace->recordCacheHit($cached->provider, $model);
+                    $trace->finishOk('cache', $cached->finishReason, null, $model);
+                }
+                $this->fireTraceHooks($trace);
+
+                return;
+            }
+        }
+
         $trimRounds = 0;
 
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
@@ -940,6 +1075,34 @@ final class Relay
                     'ttfb_ms' => $ttfbMs,
                 ]);
 
+                $accContent = '';
+                $accReasoning = '';
+                $accFinish = null;
+                $accProvider = $first->provider !== null ? $first->provider : $name;
+                $accCalls = new ToolCallAssembler();
+                $accumulate = static function (StreamDelta $delta) use (
+                    &$accContent,
+                    &$accReasoning,
+                    &$accFinish,
+                    &$accProvider,
+                    $accCalls
+                ): void {
+                    if ($delta->content !== null && $delta->content !== '') {
+                        $accContent .= $delta->content;
+                    }
+                    if ($delta->reasoning !== null && $delta->reasoning !== '') {
+                        $accReasoning .= $delta->reasoning;
+                    }
+                    $accCalls->push($delta->toolCallDeltas);
+                    if ($delta->finishReason !== null) {
+                        $accFinish = $delta->finishReason;
+                    }
+                    if ($delta->provider !== null) {
+                        $accProvider = $delta->provider;
+                    }
+                };
+
+                $accumulate($first);
                 yield $first;
                 $streamUsage = $first->usage;
 
@@ -950,6 +1113,7 @@ final class Relay
                     $gen->next();
                     while ($gen->valid()) {
                         $delta = $gen->current();
+                        $accumulate($delta);
                         if ($delta->usage !== null) {
                             $streamUsage = $delta->usage;
                         }
@@ -982,6 +1146,19 @@ final class Relay
                 // a trace we still saw the deltas, so carry a local copy.
                 $this->guardAfter($name, $request->model, $streamUsage);
                 $this->fireTraceHooks($trace);
+
+                if ($streamCacheable) {
+                    $this->writeCachedResponse($chainNames, $request, new ChatResponse(
+                        $accContent,
+                        $request->model,
+                        $accProvider,
+                        $streamUsage,
+                        null,
+                        $accCalls->calls(),
+                        $accFinish,
+                        $accReasoning === '' ? null : $accReasoning
+                    ));
+                }
 
                 return;
             }
@@ -1123,6 +1300,30 @@ final class Relay
             $trace->start('chat_json', $chainNames);
         }
 
+        $cacheChatJson = $this->responseCache !== null
+            && $this->responseCache->chatJsonEnabled()
+            && $this->responseCache->isCacheable($request);
+
+        if ($cacheChatJson) {
+            $cached = $this->readCachedJson($chainNames, $request);
+            if ($cached !== null) {
+                $cachedResponse = $cached['response'];
+                $model = $cachedResponse->model !== '' ? $cachedResponse->model : $request->model;
+                if ($trace !== null) {
+                    $trace->recordCacheHit($cachedResponse->provider, $model);
+                    $trace->finishOk('cache', $cachedResponse->finishReason, null, $model);
+                }
+                $this->fireTraceHooks($trace);
+                $this->logger->info('relay.cache.hit', [
+                    'model' => $model,
+                    'provider' => $cachedResponse->provider,
+                    'operation' => 'chat_json',
+                ]);
+
+                return $cached['data'];
+            }
+        }
+
         $trimRounds = 0;
 
         for ($chainIdx = 0; $chainIdx < $chainCount; $chainIdx++) {
@@ -1170,6 +1371,10 @@ final class Relay
                         'duration_ms' => $durationMs,
                         'usage' => $response->usage !== null ? $response->usage->totalTokens : null,
                     ]);
+
+                    if ($cacheChatJson) {
+                        $this->writeCachedJson($chainNames, $request, $data, $response);
+                    }
 
                     return $data;
                 } catch (\Throwable $e) {

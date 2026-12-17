@@ -225,7 +225,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持，含流式：`ToolCallAssembler` 把分块到达的参数碎片拼成完整调用。
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待；上下文超长单独归类为 `ContextLengthException`。
 - **上下文超长自动裁剪** — provider 报 prompt 超长（OpenAI / Anthropic / 国产网关常见文案）时，`autoTrim()` 保留 system 与工具调用/结果对、成组减半历史并立即重试同一 provider；不盲目重试超长请求、不计熔断，裁剪不可行时直接降级下一个 provider。可用自定义 `trimmer`（如 `MessageWindow::fitTokens`），`chat()` / `stream()`（首块前）/ `chatJson()` 生效，trace 记 `context_trim`。
-- **对话级响应缓存** — `ResponseCache` 对 `chat()` 做精确匹配缓存：键含 provider 链 + 规范化请求（关联数组键序无关）；默认只缓存显式 `temperature <= 0`；命中零上游调用、零 token、跳过 Guard，trace 记 `cache_hit` 且 `providerUsed = 'cache'`；store 故障 fail-open；支持任意 `CacheStore` 跨进程共享。`stream()` / `chatJson()` / `batch()` 不走响应缓存。见 [response-cache](./docs/response-cache.md)。
+- **对话级响应缓存** — `ResponseCache` 对 `chat()` 做精确匹配缓存：键含 provider 链 + 规范化请求（关联数组键序无关）；默认只缓存显式 `temperature <= 0`；命中零上游调用、零 token、跳过 Guard，trace 记 `cache_hit` 且 `providerUsed = 'cache'`；store 故障 fail-open；支持任意 `CacheStore` 跨进程共享。v2.8.0 新增可选开启的 `chat_json`（缓存 `chatJson()` 校验后结果）与 `stream`（缓存并回放增量，`streamResponse()` / `runStreamed()` 同样命中，与 `chat()` 共用键）；新增 `forgetAll()` / `forgetModel()` / `forgetChain()` 批量失效（索引方案）。`batch()` 仍不走响应缓存。见 [response-cache](./docs/response-cache.md)。
 - **上下文窗口裁剪** — `MessageWindow` 按条数 / 字符 / token 裁剪历史，保留 system 提示与工具调用/结果配对不被拆散。
 - **可插拔重试策略** — `RetryStrategy` 接口，内置固定延迟与指数退避 + jitter 两种实现；429 的 `Retry-After` 永远优先。
 - **请求中间件管道** — onion 式 `Middleware` 链，做脱敏 / 注入 header / 改写消息，`chat()` 与 `batch()` 共用；内置 `RedactionMiddleware`。
@@ -238,9 +238,9 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **Prompt Caching** — 统一三家协议的提示词缓存：OpenAI/DeepSeek 自动缓存零配置，Anthropic 用 `Message::cachedSystem()` 打 `cache_control` 断点（JSON 指令自动追加在断点外）；`Usage::cachedTokens` / `cacheWriteTokens` 统一缓存命中与写入指标，缓存价约原价 1/10，长 system + RAG 上下文场景直接降本。
 - **知识库问答（端到端 RAG）** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → 向量化 → 向量库，`AI::askWithContext()` 一行拿到带来源依据的回答；上下文打包支持去重、多样性、Unicode 安全截断、token 预算和空证据拒答，文档重入库会清理旧切片；零新增依赖，已有的检索缓存可以直接叠加。
 - **更多向量库与切分器（v2.5.0）** — `QdrantVectorStore`（REST，经内建 HTTP 传输，自动建 collection、UUID id 映射）与 `PgVectorStore`（PostgreSQL + pgvector，PDO，懒建表、JSONB payload）；`RecursiveTextSplitter` 按段落 → 换行 → 句末标点递归切分并带 overlap，`knowledge_base` / `semantic_cache` 的 `vector_store` 与 `splitter` 配置已支持。
-- **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。v2.6.0 新增 **`PdfLoader` / `DocxLoader` 可选依赖桥接**：PDF 自动选 `smalot/pdfparser` 或 `pdftotext` CLI（按页拆 Document、带页码），DOCX 桥接 `phpoffice/phpword`；都不装也能通过自定义 `extractor` 接入任意解析器。
+- **文档加载器** — `TextLoader` / `MarkdownLoader`（front matter + 标题层级切分 + 祖先链）/ `HtmlLoader`（剥标签）/ `DirectoryLoader`（整目录按扩展名分发），把文件与目录直接喂给知识库；全部零第三方依赖。v2.6.0 新增 **`PdfLoader` / `DocxLoader` 可选依赖桥接**：PDF 自动选 `smalot/pdfparser` 或 `pdftotext` CLI（按页拆 Document、带页码），DOCX 桥接 `phpoffice/phpword`；都不装也能通过自定义 `extractor` 接入任意解析器。v2.8.0 新增零依赖 **`JsonLoader` / `CsvLoader`**：JSON / JSONL / CSV 记录级入库（`text_field` / `text_fields` / `id_field` / `metadata_fields`、表头规范化、GBK 转 UTF-8、引号内换行）。
 - **检索缓存（RAG）** — 查询归一化（全角半角 / 大小写 / 空白 / 同义词）+ 结果缓存，基于自研 `CacheStore` 契约；近似重复提问不再重复打检索后端，零新增依赖。
-- **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。
+- **Embeddings（向量化）** — 通用 `EmbeddingProvider` + `OpenAICompatibleEmbedder`，接入任意兼容 OpenAI `/embeddings` 的端点（OpenAI / 智谱 / 硅基流动 / 百炼 / Ollama）；DeepSeek 没有 embeddings 接口，生成继续走 DeepSeek，向量化换别家即可。v2.8.0 新增 **`ReliableEmbedder`**：embedding 调用支持重试 / 降级 / 429 Retry-After / 可选熔断，401/400 不重试同 provider，`RelayFactory::embedder(['type' => 'reliable', ...])` 直接接入知识库与语义缓存。
 - **语义相似缓存** — query 向量化后从向量库复用相似问法的检索结果，相似度阈值可配；Milvus REST v2 后端（自动建表）或零依赖内存实现；options 隔离、TTL、统计、故障降级。
 - **Rerank 重排序** — 向量召回后二次精排：over-fetch 候选 → 逐条重打分 → 取最相关的 top_k；Cohere 兼容 `/rerank` 端点（硅基流动/百度/自托管）或零依赖关键词兜底；字段原样透传、精排失败自动降级为向量排序，缓存包外层可省掉按次计费。
 - **混合检索** — 纯 PHP BM25 关键词索引 + 向量语义两路召回，用 RRF 按名次融合去重；默认分词联合汉字单字/二元词、ASCII 词、完整标识符及分段，并加入精确短语加分，补订单号/型号/数字/专有名词命中；权重与 top_k 可配，单路故障自动降级，零依赖、不依赖 mbstring。
@@ -262,7 +262,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、超时、自定义传输
 - [升级到 v2](./UPGRADING.md) — Guzzle 变成可选后有哪些变化，四类需要动手的情况
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化、上下文超长自动裁剪
-- [对话级响应缓存](./docs/response-cache.md) — `ResponseCache` 精确匹配缓存：键规则、命中语义、fail-open、与 Guard/trace 的关系、边界
+- [对话级响应缓存](./docs/response-cache.md) — `ResponseCache` 精确匹配缓存：键规则、命中语义、fail-open、与 Guard/trace 的关系、边界；v2.8.0 的 chatJson / stream 回放 / 批量失效
 - [限流与预算护栏](./docs/guardrails.md) — 客户端令牌桶、美元花费硬上限、降级与中止的语义差异
 - [Function calling](./docs/function-calling.md) — 工具调用完整闭环与多轮循环（含流式工具调用）
 - [上下文窗口裁剪](./docs/context-window.md) — `MessageWindow` 按条数 / 字符 / token 裁剪
@@ -283,11 +283,11 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 - [知识库问答](./docs/rag/knowledge-base.md) — 文档 → 切片 → 向量 → 带依据的回答
 - [向量库与切分器](./docs/rag/vector-stores.md) — Qdrant / PgVector 存储与 RecursiveTextSplitter 递归切分
-- [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / 目录树 / PDF / DOCX → 语义分段（PDF/DOCX 为可选依赖桥接）
+- [文档加载器](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / JSON / JSONL / CSV / 目录树 / PDF / DOCX → 语义分段（PDF/DOCX 为可选依赖桥接）
 - [检索缓存](./docs/rag/retrieval-cache.md) — 查询归一化与结果缓存
 - [缓存接入统一指南](./docs/rag/cache-integrations.md) — 一个 `store` 配置接入 Redis / Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP
 - [各框架接入指南](./docs/rag/framework-integration.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 端到端接入
-- [Embeddings（向量化）](./docs/rag/embeddings.md) — 接入任意兼容 OpenAI `/embeddings` 的端点
+- [Embeddings（向量化）](./docs/rag/embeddings.md) — 接入任意兼容 OpenAI `/embeddings` 的端点；`ReliableEmbedder` 重试 / 降级 / 熔断
 - [语义相似缓存](./docs/rag/semantic-cache.md) — 基于相似度阈值的检索缓存（Milvus / 内存实现）
 - [Rerank 重排序](./docs/rag/rerank.md) — 召回后二次精排（Cohere 兼容端点 / 零依赖关键词兜底）
 - [混合检索](./docs/rag/hybrid-search.md) — BM25 关键词 + 向量语义经 RRF 融合，补订单号/型号/专有名词命中
@@ -318,6 +318,7 @@ composer test
 | `rag-advanced.php` | 离线：查询改写 + 元数据过滤 + 引用面包屑 + 注入隔离 |
 | `document-loaders.php` | 离线：Markdown/HTML/TXT/目录加载，front matter 与祖先链元数据 |
 | `pdf-docx.php` | 离线：PDF 按页拆 / 合并、DOCX 文本加载（注入 extractor 演示；生产自动桥接 smalot/phpword/pdftotext） |
+| `structured-loaders.php` | 离线：JSON / JSONL / CSV 结构化入库——text_field/id_field、表头规范化、GBK 转 UTF-8 |
 | `otlp-trace.php` | 离线：`OtlpTraceSink` 生成的标准 OTLP/HTTP JSON span 预览（不联网） |
 | `basic.php` | 最小化 chat + 重试/降级链 |
 | `streaming.php` | SSE 流式增量 |
@@ -341,6 +342,7 @@ composer test
 | `mcp-tools.php` | 离线：MCP stdio 客户端从真实子进程 server（`mcp-demo-server.php`）发现工具、注册到 Agent 并调用 |
 | `auto-trim.php` | 离线：400 `context_length_exceeded` → 自动裁剪历史并重试 → trace `context_trim` |
 | `response-cache.php` | 离线：第二次相同请求命中缓存（零调用/零 token），temperature=0.7 绕过缓存 |
+| `response-cache-ext.php` | 离线：chatJson 缓存、stream 增量回放、批量失效 |
 | `retry-fallback.php` | 指数退避 + jitter、事件钩子、细分异常捕获 |
 | `circuit-breaker.php` | 连续失败后自动熔断跳过 provider |
 | `circuit-persistence.php` | 离线：熔断状态经共享 store 跨 Relay 实例存活；Retry-After 上限 |
@@ -354,6 +356,7 @@ composer test
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | 检索缓存 + 查询归一化（完全离线） |
 | `embeddings.php` | 通用向量化 provider + 余弦相似度（完全离线） |
+| `reliable-embedder.php` | 离线：Embedding 重试 / 降级 / Retry-After 钳制 / 熔断跳过 |
 | `ollama-local-rag.php` | 零 key 本地闭环：Ollama 对话 + bge-m3 + RAG（需本地 Ollama） |
 | `semantic-cache.php` | 语义相似缓存 + 内存向量库（完全离线） |
 | `milvus-config.php` | Milvus 完整配置：全部配置键、知识库、语义缓存、框架配置形态（默认只打印，不联网） |

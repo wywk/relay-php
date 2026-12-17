@@ -231,7 +231,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Function calling / tools** — protocol-neutral `Tool` / `ToolCall` DTOs; Relay transports the call intent, your app executes it. OpenAI tools and Anthropic tool use both supported, streaming included: `ToolCallAssembler` merges argument fragments that arrive across chunks.
 - **Typed exceptions** — HTTP/auth/rate-limit/timeout/5xx failures are distinct `ProviderException` subtypes carrying status, request id and `Retry-After`; a 429 retry waits for the server-specified delay; prompt-too-long responses are classified as `ContextLengthException`.
 - **Context-overflow auto-trim** — when a provider rejects the prompt as too long (OpenAI / Anthropic / Chinese-gateway wording), `autoTrim()` keeps system messages and tool call/result pairs, halves the non-system history and retries the same provider immediately; an oversized request is never retried blindly, never trips the circuit breaker, and falls through to the next provider when trimming cannot help. Custom `trimmer` hook supported (e.g. `MessageWindow::fitTokens`); applies to `chat()`, `stream()` (before first chunk) and `chatJson()`, with a `context_trim` trace event.
-- **Response cache** — `ResponseCache` caches `chat()` answers by exact match: key covers provider chain + canonicalised request (associative key order irrelevant); only explicit `temperature <= 0` is cached by default; a hit skips providers and Guards (zero spend), records a `cache_hit` trace event with `providerUsed = 'cache'`, and works with any shared `CacheStore`; store errors are fail-open. `stream()` / `chatJson()` / `batch()` bypass the response cache. See [response-cache](./docs/response-cache.md).
+- **Response cache** — `ResponseCache` caches `chat()` answers by exact match: key covers provider chain + canonicalised request (associative key order irrelevant); only explicit `temperature <= 0` is cached by default; a hit skips providers and Guards (zero spend), records a `cache_hit` trace event with `providerUsed = 'cache'`, and works with any shared `CacheStore`; store errors are fail-open. v2.8.0 adds opt-in `chat_json` (cache validated `chatJson()` results) and `stream` (cache + replay deltas — `streamResponse()` / `runStreamed()` benefit too, sharing the `chat()` key), plus `forgetAll()` / `forgetModel()` / `forgetChain()` batch invalidation via an index. `batch()` still bypasses the cache. See [response-cache](./docs/response-cache.md).
 - **Context window trimming** — `MessageWindow` trims history by count, characters or tokens, keeping system prompts and tool call/result pairs intact.
 - **Pluggable retry strategy** — `RetryStrategy` interface with built-in linear and exponential+jitter implementations; 429 `Retry-After` always takes precedence.
 - **Request middleware pipeline** — onion-style `Middleware` chain for redaction / header injection / message rewriting, shared by `chat()` and `batch()`; built-in `RedactionMiddleware`.
@@ -244,9 +244,9 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **Prompt caching** — unified across three protocols: OpenAI/DeepSeek auto-caching needs zero config, Anthropic gets a `cache_control` breakpoint via `Message::cachedSystem()` (JSON-schema instructions are appended outside the breakpoint); `Usage::cachedTokens` / `cacheWriteTokens` normalize cache-hit and cache-write metrics, billed at roughly 1/10 the input price for long system prompts + RAG context.
 - **Knowledge base (end-to-end RAG)** — `Document` → `CharacterTextSplitter` / `RecursiveTextSplitter` → embeddings → vector store, plus `AI::askWithContext()` for one-line grounded answers with sources. Context packing adds exact deduplication, optional near-duplicate/diversity control, Unicode-safe source truncation, token budgeting and empty-evidence refusal; re-ingesting shorter documents removes stale chunks. Zero new dependencies; the existing caches stack on top.
 - **More vector stores & splitters (v2.5.0)** — `QdrantVectorStore` (REST via the built-in HTTP transport: lazy collection creation, deterministic UUID id mapping, delete/clear) and `PgVectorStore` (PostgreSQL + pgvector via PDO: lazy table creation, JSONB payloads, cosine `<=>` search); `RecursiveTextSplitter` splits paragraphs → lines → sentence punctuation with overlap. Both are wired into the `vector_store` / `splitter` config of `knowledge_base` and `semantic_cache`.
-- **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency. v2.6.0 adds **optional-bridge `PdfLoader` / `DocxLoader`**: PDF picks `smalot/pdfparser` or the `pdftotext` CLI automatically (page-split Documents with page numbers), DOCX bridges to `phpoffice/phpword`; neither requires a hard dependency and both accept a custom `extractor` callable.
+- **Document loaders** — `TextLoader` / `MarkdownLoader` (front matter + heading-level splitting with ancestor paths) / `HtmlLoader` (tag stripping) / `DirectoryLoader` (whole trees dispatched by extension), feeding files and directories straight into the knowledge base. All zero-dependency. v2.6.0 adds **optional-bridge `PdfLoader` / `DocxLoader`**: PDF picks `smalot/pdfparser` or the `pdftotext` CLI automatically (page-split Documents with page numbers), DOCX bridges to `phpoffice/phpword`; neither requires a hard dependency and both accept a custom `extractor` callable. v2.8.0 adds zero-dependency **`JsonLoader` / `CsvLoader`** for record-level JSON / JSONL / CSV ingestion (`text_field` / `text_fields` / `id_field` / `metadata_fields`, header normalization, GBK to UTF-8, quoted newlines).
 - **Retrieval cache (RAG)** — query normalization (full/half-width, case, whitespace, synonyms) + result caching via a `CacheStore` contract; near-duplicate questions never hit the search backend twice. Zero new dependencies.
-- **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere.
+- **Embeddings** — generic `EmbeddingProvider` + `OpenAICompatibleEmbedder` for any OpenAI-compatible `/embeddings` endpoint (OpenAI / Zhipu / SiliconFlow / DashScope / Ollama); DeepSeek has no embeddings endpoint, so keep generation on DeepSeek and vectorize elsewhere. v2.8.0 adds **`ReliableEmbedder`**: retry + fallback + 429 Retry-After + optional circuit breaker, no same-provider retry on 401/400, wired via `RelayFactory::embedder(['type' => 'reliable', ...])` for knowledge bases and semantic caches.
 - **Semantic cache** — embed the query, reuse near-duplicate retrieval results from a vector store above a similarity threshold; Milvus REST v2 backend (auto-create collection) or zero-dependency in-memory store; options-isolated, TTL, stats, graceful degradation.
 - **Rerank** — second-stage re-scoring after vector recall: over-fetch candidates → re-score each → keep the most relevant top_k; Cohere-compatible `/rerank` endpoint (SiliconFlow / Baidu / self-hosted) or a zero-dependency keyword fallback; fields pass through unchanged, failures degrade to the original vector ranking, and wrapping it in the cache skips metered rerank calls.
 - **Hybrid search** — pure-PHP BM25 keyword index fused with vector semantics via RRF (rank-based, deduped by id); default tokenization combines Han unigrams/bigrams, ASCII terms, whole identifiers and identifier components, plus an exact-phrase boost; configurable weights/top_k, graceful per-stage degradation, zero dependencies, no mbstring.
@@ -270,7 +270,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [HTTP transport](./docs/http-transport.md) — the three-method transport contract, cURL vs Guzzle vs PSR-18, timeouts, custom transports
 - [Upgrading to v2](./UPGRADING.md) — what changed when Guzzle became optional, and the four migration cases
 - [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence, context-overflow auto-trim
-- [Response cache](./docs/response-cache.md) — exact-match `ResponseCache`: key rules, hit semantics, fail-open behaviour, Guard/trace interaction, boundaries
+- [Response cache](./docs/response-cache.md) — exact-match `ResponseCache`: key rules, hit semantics, fail-open behaviour, Guard/trace interaction, boundaries; v2.8.0 chatJson / stream replay / batch invalidation
 - [Guardrails](./docs/guardrails.md) — client-side token bucket, hard USD spend caps, fallback vs abort semantics
 - [Function calling](./docs/function-calling.md) — complete tool-call loops, streaming tool calls included
 - [Context window trimming](./docs/context-window.md) — trim history by count / chars / tokens
@@ -291,11 +291,11 @@ All guides are in Chinese; code samples are language-neutral.
 
 - [Knowledge base](./docs/rag/knowledge-base.md) — documents → chunks → vectors → grounded answers
 - [Vector stores & splitters](./docs/rag/vector-stores.md) — Qdrant / PgVector stores and the recursive splitter
-- [Document loaders](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / directory trees / PDF / DOCX → semantic sections (PDF & DOCX via optional bridge)
+- [Document loaders](./docs/rag/document-loaders.md) — Markdown / HTML / TXT / JSON / JSONL / CSV / directory trees / PDF / DOCX → semantic sections (PDF & DOCX via optional bridge)
 - [Retrieval cache](./docs/rag/retrieval-cache.md) — query normalization + result caching
 - [Cache integrations](./docs/rag/cache-integrations.md) — one `store` entry for Redis / Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Framework integration](./docs/rag/framework-integration.md) — end-to-end wiring for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
-- [Embeddings](./docs/rag/embeddings.md) — generic provider for any OpenAI-compatible `/embeddings` endpoint
+- [Embeddings](./docs/rag/embeddings.md) — generic provider for any OpenAI-compatible `/embeddings` endpoint; `ReliableEmbedder` retry / fallback / circuit breaking
 - [Semantic cache](./docs/rag/semantic-cache.md) — similarity-based caching with Milvus / in-memory stores
 - [Rerank](./docs/rag/rerank.md) — second-stage re-scoring after recall (Cohere-compatible endpoint / zero-dependency keyword fallback)
 - [Hybrid search](./docs/rag/hybrid-search.md) — BM25 keywords + vector semantics fused by RRF, for order numbers / model IDs / proper nouns
@@ -324,6 +324,7 @@ the environment; `context-trimming.php` is fully offline:
 | `rag-production.php` | Offline: `RecursiveTextSplitter` + knowledge-base search (swappable for Qdrant / PgVector) |
 | `document-loaders.php` | Offline: Markdown/HTML/TXT/directory loading, front matter and ancestor-path metadata |
 | `pdf-docx.php` | Offline: `PdfLoader` page-split / merge and `DocxLoader` (injected extractors; production bridges to smalot/phpword/pdftotext) |
+| `structured-loaders.php` | Offline: JSON / JSONL / CSV ingestion — text_field/id_field, header normalization, GBK to UTF-8 |
 | `otlp-trace.php` | Offline: preview the OTLP/HTTP JSON span produced by `OtlpTraceSink` (no network) |
 | `basic.php` | Minimal chat with retry + fallback chain |
 | `streaming.php` | SSE streaming deltas |
@@ -347,6 +348,7 @@ the environment; `context-trimming.php` is fully offline:
 | `mcp-tools.php` | Offline: MCP stdio client discovers tools from a live child server (`mcp-demo-server.php`), registers them on an Agent, runs calls |
 | `auto-trim.php` | Offline: 400 `context_length_exceeded` → history auto-trimmed and retried → `context_trim` trace event |
 | `response-cache.php` | Offline: second identical request hits the cache (zero calls/tokens), temperature=0.7 bypasses it |
+| `response-cache-ext.php` | Offline: chatJson cache, stream delta replay, batch invalidation |
 | `retry-fallback.php` | Exponential backoff + jitter, event hooks, typed exception handling |
 | `circuit-breaker.php` | Automatic provider skip after repeated failures |
 | `circuit-persistence.php` | Offline: breaker state survives a Relay rebuild via a shared store; Retry-After clamp |
@@ -360,6 +362,7 @@ the environment; `context-trimming.php` is fully offline:
 | `prompt-helpers.php` | `Prompt::chat/fewShot/template` + `Conversation` builder |
 | `retrieval-cache.php` | retrieval cache + query normalization (fully offline) |
 | `embeddings.php` | generic embedding provider + cosine similarity (fully offline) |
+| `reliable-embedder.php` | Offline: embedding retry / fallback / Retry-After clamp / circuit skip |
 | `ollama-local-rag.php` | zero-key local loop: Ollama chat + bge-m3 + RAG (requires local Ollama) |
 | `semantic-cache.php` | semantic cache with in-memory vector store (fully offline) |
 | `rerank.php` | two-stage re-scoring: keyword fallback + Cohere-compatible endpoint (mocked, fully offline) |
