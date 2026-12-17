@@ -11,6 +11,7 @@ use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RelayException;
 use Relay\Http\HttpRequest;
 use Relay\Http\HttpResponse;
+use Relay\Http\RequestHeaders;
 use Relay\Http\Transport;
 use Relay\Http\TransportException;
 use Relay\Http\TransportResolver;
@@ -33,9 +34,12 @@ final class OllamaEmbedder implements EmbeddingProvider
     private string $model;
     private bool $openAiPath;
     private Transport $transport;
+    /** @var array<string, string|null> custom headers merged over the defaults */
+    private array $customHeaders;
 
     /**
      * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     * @param  array<string, string|null>  $headers
      */
     public function __construct(
         string $name,
@@ -43,13 +47,15 @@ final class OllamaEmbedder implements EmbeddingProvider
         string $model,
         $http = null,
         ?bool $openAiPath = null,
-        float $timeout = 30.0
+        float $timeout = 30.0,
+        array $headers = []
     ) {
         $this->name = $name;
         $this->baseUri = rtrim($baseUri, '/');
         $this->model = $model;
         $this->transport = TransportResolver::resolve($http, $timeout);
         $this->openAiPath = $openAiPath ?? (substr($this->baseUri, -3) === '/v1');
+        $this->customHeaders = $headers;
     }
 
     public function name(): string
@@ -80,7 +86,7 @@ final class OllamaEmbedder implements EmbeddingProvider
                 'POST',
                 $this->baseUri.$path,
                 $json,
-                ['Accept' => 'application/json']
+                RequestHeaders::merge(['Accept' => 'application/json'], $this->customHeaders)
             ));
         } catch (TransportException $e) {
             throw ProviderErrorMapper::fromTransport($this->name, $e);

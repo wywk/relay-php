@@ -31,6 +31,7 @@ use Relay\Observability\OtlpTraceSink;
 use Relay\Observability\PsrLoggerTraceSink;
 use Relay\Observability\RedactingTraceSink;
 use Relay\Providers\AnthropicProvider;
+use Relay\Providers\GeminiProvider;
 use Relay\Providers\OllamaEmbedder;
 use Relay\Providers\OpenAICompatibleEmbedder;
 use Relay\Providers\OpenAICompatibleProvider;
@@ -75,6 +76,10 @@ use Relay\Retry\LinearRetryStrategy;
  *         ['name' => 'deepseek', 'api_key' => '...', 'base_uri' => 'https://api.deepseek.com/v1'],
  *         ['name' => 'qwen', 'api_key' => '...', 'base_uri' => '...', 'client' => ?ClientInterface],
  *         ['name' => 'claude', 'type' => 'anthropic', 'api_key' => '...', 'base_uri' => 'https://api.anthropic.com/v1'],
+ *         ['name' => 'gemini', 'type' => 'gemini', 'api_key' => '...'],  // base_uri optional
+ *         ['name' => 'azure', 'type' => 'azure', 'api_key' => '...', 'resource' => 'my-resource',
+ *          'deployment' => 'gpt-4o-mini', 'api_version' => '2024-10-21'],  // or base_uri
+ *         // any provider also accepts 'headers' => ['X-Tenant' => '...'] (null removes a default header)
  *     ],
  *     'chain' => ['deepseek', 'qwen'],        // optional, defaults to providers order
  *     'max_retries' => 2,
@@ -612,6 +617,10 @@ final class RelayFactory
 
         $http = $config['client'] ?? null;
         $timeout = isset($config['timeout']) ? (float) $config['timeout'] : 30.0;
+        $headers = $config['headers'] ?? [];
+        if (! is_array($headers)) {
+            throw new RelayException('Relay config error: embedder "headers" must be an array.');
+        }
 
         // Ollama's native /api/embed endpoint returns {"embeddings": [...]} —
         // a shape the OpenAI parser cannot read. The dedicated embedder speaks
@@ -623,7 +632,8 @@ final class RelayFactory
                 $config['model'],
                 $http,
                 null,
-                $timeout
+                $timeout,
+                $headers
             );
         }
 
@@ -634,7 +644,8 @@ final class RelayFactory
             $config['model'],
             $http,
             isset($config['dimensions']) ? (int) $config['dimensions'] : null,
-            $timeout
+            $timeout,
+            $headers
         );
     }
 
@@ -955,13 +966,19 @@ final class RelayFactory
                     }
                 }
 
+                $rerankHeaders = $spec['headers'] ?? [];
+                if (! is_array($rerankHeaders)) {
+                    throw new RelayException('Relay config error: cohere reranker "headers" must be an array.');
+                }
+
                 return new CohereReranker(
                     isset($spec['name']) ? (string) $spec['name'] : 'cohere',
                     $spec['api_key'],
                     $spec['base_uri'],
                     $spec['model'],
                     $spec['client'] ?? null,
-                    isset($spec['timeout']) ? (float) $spec['timeout'] : 30.0
+                    isset($spec['timeout']) ? (float) $spec['timeout'] : 30.0,
+                    $rerankHeaders
                 );
             }
 
@@ -1325,17 +1342,97 @@ final class RelayFactory
             throw new RelayException(sprintf('Relay config error: providers[%d] must be an array.', $index));
         }
 
-        $type = isset($item['type']) && is_string($item['type']) ? $item['type'] : 'openai';
+        $type = isset($item['type']) && is_string($item['type']) ? strtolower($item['type']) : 'openai';
 
-        // name + base_uri are always required. api_key is required for hosted
-        // providers, but Ollama runs locally and needs no key — allow it to be
-        // omitted/empty for type=ollama (a placeholder is sent in the header).
-        foreach (['name', 'base_uri'] as $required) {
-            if (! isset($item[$required]) || ! is_string($item[$required]) || trim($item[$required]) === '') {
+        if (! isset($item['name']) || ! is_string($item['name']) || trim($item['name']) === '') {
+            throw new RelayException(
+                sprintf('Relay config error: providers[%d] is missing a non-empty "name".', $index)
+            );
+        }
+
+        $headers = $item['headers'] ?? [];
+        if (! is_array($headers)) {
+            throw new RelayException(
+                sprintf('Relay config error: providers[%d] "headers" must be an array.', $index)
+            );
+        }
+
+        $http = $item['client'] ?? null;
+        $timeout = isset($config['timeout']) ? (float) $config['timeout'] : 30.0;
+
+        if ($type === 'gemini' || $type === 'google') {
+            $hasKey = isset($item['api_key']) && is_string($item['api_key']) && trim($item['api_key']) !== '';
+            if (! $hasKey) {
                 throw new RelayException(
-                    sprintf('Relay config error: providers[%d] is missing a non-empty "%s".', $index, $required)
+                    sprintf('Relay config error: providers[%d] is missing a non-empty "api_key".', $index)
                 );
             }
+            $baseUri = isset($item['base_uri']) && is_string($item['base_uri']) && trim($item['base_uri']) !== ''
+                ? $item['base_uri']
+                : 'https://generativelanguage.googleapis.com';
+
+            return new GeminiProvider($item['name'], $item['api_key'], $baseUri, $http, $timeout, $headers);
+        }
+
+        if ($type === 'azure') {
+            $hasKey = isset($item['api_key']) && is_string($item['api_key']) && trim($item['api_key']) !== '';
+            if (! $hasKey) {
+                throw new RelayException(
+                    sprintf('Relay config error: providers[%d] is missing a non-empty "api_key".', $index)
+                );
+            }
+            $endpoint = isset($item['base_uri']) && is_string($item['base_uri']) && trim($item['base_uri']) !== ''
+                ? rtrim($item['base_uri'], '/')
+                : '';
+            if ($endpoint === '') {
+                $resource = isset($item['resource']) && is_string($item['resource']) && trim($item['resource']) !== ''
+                    ? trim($item['resource'])
+                    : '';
+                if ($resource === '') {
+                    throw new RelayException(sprintf(
+                        'Relay config error: providers[%d] (azure) requires "base_uri" or "resource".',
+                        $index
+                    ));
+                }
+                $endpoint = 'https://'.rawurlencode($resource).'.openai.azure.com';
+            }
+            if (strpos($endpoint, '/openai/deployments/') === false) {
+                $deployment = isset($item['deployment']) && is_string($item['deployment']) && trim($item['deployment']) !== ''
+                    ? trim($item['deployment'])
+                    : '';
+                if ($deployment === '') {
+                    throw new RelayException(sprintf(
+                        'Relay config error: providers[%d] (azure) requires a non-empty "deployment".',
+                        $index
+                    ));
+                }
+                $endpoint .= '/openai/deployments/'.rawurlencode($deployment);
+            }
+            $apiVersion = isset($item['api_version']) && is_string($item['api_version']) && trim($item['api_version']) !== ''
+                ? trim($item['api_version'])
+                : '2024-10-21';
+            $azureHeaders = array_merge(
+                ['api-key' => $item['api_key'], 'Authorization' => null],
+                $headers
+            );
+
+            return new OpenAICompatibleProvider(
+                $item['name'],
+                $item['api_key'],
+                $endpoint,
+                $http,
+                $timeout,
+                $azureHeaders,
+                ['api-version' => $apiVersion]
+            );
+        }
+
+        // Remaining provider types require base_uri; api_key is required for
+        // hosted providers, while Ollama runs locally and needs no key.
+        if (! isset($item['base_uri']) || ! is_string($item['base_uri']) || trim($item['base_uri']) === '') {
+            throw new RelayException(
+                sprintf('Relay config error: providers[%d] is missing a non-empty "base_uri".', $index)
+            );
         }
         $hasKey = isset($item['api_key']) && is_string($item['api_key']) && trim($item['api_key']) !== '';
         if ($type !== 'ollama' && ! $hasKey) {
@@ -1347,22 +1444,40 @@ final class RelayFactory
         // OpenAI-compatible header shape stays identical.
         $apiKey = $hasKey ? $item['api_key'] : 'ollama';
 
-        $http = $item['client'] ?? null;
-        $timeout = isset($config['timeout']) ? (float) $config['timeout'] : 30.0;
-
         if ($type === 'anthropic') {
-            return new AnthropicProvider($item['name'], $apiKey, $item['base_uri'], $http, '2023-06-01', $timeout);
+            $version = isset($item['anthropic_version']) && is_string($item['anthropic_version']) && trim($item['anthropic_version']) !== ''
+                ? trim($item['anthropic_version'])
+                : '2023-06-01';
+
+            return new AnthropicProvider($item['name'], $apiKey, $item['base_uri'], $http, $version, $timeout, $headers);
         }
         if ($type === 'openai' || $type === 'ollama') {
             // Ollama speaks the OpenAI-compatible /v1 protocol, so the same
             // provider handles both; only the key requirement differs (handled
             // above).
-            return new OpenAICompatibleProvider($item['name'], $apiKey, $item['base_uri'], $http, $timeout);
+            $query = $item['query'] ?? [];
+            if (! is_array($query)) {
+                throw new RelayException(
+                    sprintf('Relay config error: providers[%d] "query" must be an array.', $index)
+                );
+            }
+
+            return new OpenAICompatibleProvider(
+                $item['name'],
+                $apiKey,
+                $item['base_uri'],
+                $http,
+                $timeout,
+                $headers,
+                $query
+            );
         }
 
-        throw new RelayException(
-            sprintf('Relay config error: providers[%d] has an unknown type "%s" (expected "openai", "anthropic" or "ollama").', $index, $type)
-        );
+        throw new RelayException(sprintf(
+            'Relay config error: providers[%d] has an unknown type "%s" (expected "openai", "anthropic", "ollama", "gemini" or "azure").',
+            $index,
+            $type
+        ));
     }
 
     /**

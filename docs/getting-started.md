@@ -119,7 +119,7 @@ $chain = RelayFactory::defaultChain($config);
 $response = $relay->chat($chain, $request);
 ```
 
-Laravel / Symfony 的桥接就是它的薄壳，配置项完全一致。
+Laravel / Symfony 的桥接就是它的薄壳，配置项完全一致。Provider 协议细节（Anthropic / Gemini 原生 / Azure OpenAI / 自定义请求头）见 [providers.md](./providers.md)。
 
 ## 流式输出
 

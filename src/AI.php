@@ -80,6 +80,11 @@ final class AI
             'base_uri' => 'http://127.0.0.1:11434/v1',
             'model' => 'qwen2.5',
         ],
+        'gemini' => [
+            'type' => 'gemini',
+            'base_uri' => 'https://generativelanguage.googleapis.com',
+            'model' => 'gemini-2.5-flash',
+        ],
     ];
 
     /** @var array<string, string> alias => canonical preset name */
@@ -88,6 +93,7 @@ final class AI
         'dashscope' => 'qwen',
         'anthropic' => 'claude',
         'glm' => 'zhipu',
+        'google' => 'gemini',
     ];
 
     /** @var Relay */

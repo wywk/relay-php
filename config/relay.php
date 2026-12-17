@@ -29,6 +29,24 @@ return [
         //     'type' => 'ollama',
         //     'base_uri' => 'http://127.0.0.1:11434/v1',
         // ],
+        // Google Gemini native protocol (v2.9.0; base_uri optional):
+        // [
+        //     'name' => 'gemini',
+        //     'type' => 'gemini',
+        //     'api_key' => env('GEMINI_API_KEY', ''),
+        //     // 'headers' => ['X-Tenant' => 'acme'],
+        // ],
+        // Azure OpenAI preset (v2.9.0): deployment URL + api-version + api-key header
+        // [
+        //     'name' => 'azure',
+        //     'type' => 'azure',
+        //     'api_key' => env('AZURE_OPENAI_KEY', ''),
+        //     'resource' => 'my-resource',
+        //     'deployment' => 'gpt-4o-mini',
+        //     // 'api_version' => '2024-10-21',
+        // ],
+        // Any provider accepts custom headers (case-insensitive merge; null removes a default):
+        // 'headers' => ['X-Tenant' => 'acme', 'X-Gateway-Signature' => 'sig'],
     ],
 
 // Explicit chain; defaults to the provider order above.

@@ -17,6 +17,7 @@ use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Exceptions\ProviderException;
 use Relay\Http\HttpRequest;
 use Relay\Http\HttpResponse;
+use Relay\Http\RequestHeaders;
 use Relay\Http\Transport;
 use Relay\Http\TransportException;
 use Relay\Http\TransportResolver;
@@ -56,8 +57,13 @@ final class AnthropicProvider implements AsyncProvider
     /** @var Transport */
     private Transport $transport;
 
+    /** @var array<string, string|null> custom headers merged over the defaults (null removes a default) */
+    private array $customHeaders;
+
     /**
      * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     * @param  array<string, string|null>  $headers  custom headers; compared case-insensitively,
+     *                                               a null value removes the default header
      */
     public function __construct(
         string $name,
@@ -65,13 +71,15 @@ final class AnthropicProvider implements AsyncProvider
         string $baseUri,
         $http = null,
         string $anthropicVersion = '2023-06-01',
-        float $timeout = 30.0
+        float $timeout = 30.0,
+        array $headers = []
     ) {
         $this->name = $name;
         $this->apiKey = $apiKey;
         $this->baseUri = $baseUri;
         $this->transport = TransportResolver::resolve($http, $timeout);
         $this->anthropicVersion = $anthropicVersion;
+        $this->customHeaders = $headers;
     }
 
     public function name(): string
@@ -171,11 +179,14 @@ final class AnthropicProvider implements AsyncProvider
 
     private function httpRequest(ChatRequest $request, bool $stream): HttpRequest
     {
-        $headers = $this->headers();
-
-        if ($stream) {
-            $headers['Accept'] = 'text/event-stream';
-        }
+        $headers = RequestHeaders::merge(
+            [
+                'x-api-key' => $this->apiKey,
+                'anthropic-version' => $this->anthropicVersion,
+                'Accept' => $stream ? 'text/event-stream' : 'application/json',
+            ],
+            $this->customHeaders
+        );
 
         return HttpRequest::json(
             'POST',
@@ -367,17 +378,6 @@ final class AnthropicProvider implements AsyncProvider
         }
 
         return null;
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function headers(): array
-    {
-        return [
-            'x-api-key' => $this->apiKey,
-            'anthropic-version' => $this->anthropicVersion,
-        ];
     }
 
     private function jsonSchemaInstruction(JsonSchema $schema): string

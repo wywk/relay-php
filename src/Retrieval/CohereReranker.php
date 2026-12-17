@@ -10,6 +10,7 @@ use Relay\Exceptions\ProviderException;
 use Relay\Exceptions\RelayException;
 use Relay\Http\HttpRequest;
 use Relay\Http\HttpResponse;
+use Relay\Http\RequestHeaders;
 use Relay\Http\Transport;
 use Relay\Http\TransportException;
 use Relay\Http\TransportResolver;
@@ -46,8 +47,12 @@ final class CohereReranker implements Reranker
     /** @var Transport */
     private Transport $transport;
 
+    /** @var array<string, string|null> custom headers merged over the defaults */
+    private array $customHeaders;
+
     /**
      * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     * @param  array<string, string|null>  $headers
      */
     public function __construct(
         string $name,
@@ -55,7 +60,8 @@ final class CohereReranker implements Reranker
         string $baseUri,
         string $model,
         $http = null,
-        float $timeout = 30.0
+        float $timeout = 30.0,
+        array $headers = []
     ) {
         foreach (['name', 'apiKey', 'baseUri', 'model'] as $field) {
             if (trim(${$field}) === '') {
@@ -68,6 +74,7 @@ final class CohereReranker implements Reranker
         $this->baseUri = $baseUri;
         $this->model = $model;
         $this->transport = TransportResolver::resolve($http, $timeout);
+        $this->customHeaders = $headers;
     }
 
     public function rerank(string $query, array $results): array
@@ -93,10 +100,10 @@ final class CohereReranker implements Reranker
                 'POST',
                 rtrim($this->baseUri, '/').'/rerank',
                 $json,
-                [
+                RequestHeaders::merge([
                     'Authorization' => 'Bearer '.$this->apiKey,
                     'Accept' => 'application/json',
-                ]
+                ], $this->customHeaders)
             ));
         } catch (TransportException $e) {
             throw ProviderErrorMapper::fromTransport($this->name, $e);

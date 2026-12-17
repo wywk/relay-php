@@ -9,6 +9,7 @@ use Relay\DTO\EmbeddingResponse;
 use Relay\Exceptions\ProviderErrorMapper;
 use Relay\Http\HttpRequest;
 use Relay\Http\HttpResponse;
+use Relay\Http\RequestHeaders;
 use Relay\Http\Transport;
 use Relay\Http\TransportException;
 use Relay\Http\TransportResolver;
@@ -42,8 +43,12 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
     /** @var int|null optional output dimensions (text-embedding-3, bge-m3) */
     private ?int $dimensions;
 
+    /** @var array<string, string|null> custom headers merged over the defaults */
+    private array $customHeaders;
+
     /**
      * @param  mixed  $http  Transport | GuzzleHttp\ClientInterface | null
+     * @param  array<string, string|null>  $headers  custom headers; null removes a default header
      */
     public function __construct(
         string $name,
@@ -52,7 +57,8 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
         string $model,
         $http = null,
         ?int $dimensions = null,
-        float $timeout = 30.0
+        float $timeout = 30.0,
+        array $headers = []
     ) {
         $this->name = $name;
         $this->apiKey = $apiKey;
@@ -60,6 +66,7 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
         $this->model = $model;
         $this->transport = TransportResolver::resolve($http, $timeout);
         $this->dimensions = $dimensions;
+        $this->customHeaders = $headers;
     }
 
     public function name(): string
@@ -106,10 +113,10 @@ final class OpenAICompatibleEmbedder implements EmbeddingProvider
      */
     private function headers(): array
     {
-        return [
+        return RequestHeaders::merge([
             'Authorization' => 'Bearer '.$this->apiKey,
             'Accept' => 'application/json',
-        ];
+        ], $this->customHeaders);
     }
 
     private function parseResponse(HttpResponse $response): EmbeddingResponse

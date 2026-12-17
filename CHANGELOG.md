@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.9.0] - 2026-12-17
+
+### Added — Provider 生态：自定义请求头、Azure OpenAI 预设、Gemini 原生协议
+
+- **自定义请求头（全链路）**：新增 `Relay\Http\RequestHeaders::merge()`——头名大小写不敏感覆盖默认头，值为 `null` 时移除默认头。`OpenAICompatibleProvider` 构造末尾追加 `array $headers = []` 与 `array $query = []`；`AnthropicProvider` 追加 `array $headers = []`；`OpenAICompatibleEmbedder` / `OllamaEmbedder` / `CohereReranker` 同样追加 `headers` 参数。`RelayFactory` 的 provider / embedder / cohere reranker 配置支持 `headers`（非数组抛 `RelayException`）；provider 还支持 `anthropic_version`（默认 `2023-06-01`）与 OpenAI/ollama 的 `query` 查询参数。
+- **`Relay\Providers\GeminiProvider`（原生 Gemini 协议）**：`type => 'gemini'`（别名 `google`），`base_uri` 默认 `https://generativelanguage.googleapis.com`（自动补 `/v1beta`，可带 `/v1beta` 覆盖）。
+  - 请求映射：`system` → `systemInstruction`；`user`/`assistant` → `contents[].role=user/model`；`ImagePart` base64 → `inlineData`、URL → `fileData`；`tools` → `functionDeclarations`；`toolChoice` → `toolConfig`（`none`/`required`/指定工具）；历史 assistant `toolCalls` → `functionCall` 片段；`tool` 消息 → `functionResponse`（由前文 `toolCallId` 解析函数名；JSON 对象结果直接作为 `response`，否则包 `{"result": ...}`）；`temperature`/`max_tokens` → `generationConfig`；`jsonSchema` → `responseMimeType: application/json` + system 追加 Schema 指令（客户端校验仍由 `Relay::chatJson()` 完成）；`extra` 浅合并顶层。
+  - 响应映射：`text` 拼接 content、`thought: true` 拼接 reasoning、`functionCall` → `ToolCall`（无 id 时 `call_1`/`call_2`…）、`finishReason` 映射（`STOP → stop`/有工具调用 `tool_calls`、`MAX_TOKENS → length`、安全类 → `content_filter`）、`usageMetadata` → `Usage`（prompt/candidates/total/cached/reasoning）、`responseId` → requestId、`modelVersion` → model（去 `models/` 前缀）。
+  - 流式：`streamGenerateContent?alt=sse` 逐帧解析文本、推理、`functionCall` 增量（交给 `ToolCallAssembler`）、`finishReason` 与 `usageMetadata`；`chatAsync()` 走既有 `Transport::sendAsync()`。
+- **Azure OpenAI 预设**：`type => 'azure'` 复用 `OpenAICompatibleProvider`——`resource`（→ `https://<resource>.openai.azure.com`）或完整部署 `base_uri` + `deployment` 拼接 `/openai/deployments/<deployment>`；`api_version` 默认 `2024-10-21` 追加为 URL 查询串（同步与流式都带）；鉴权发送 `api-key` 并移除 `Authorization`（自定义 `headers` 可再覆盖）。缺失 `resource/base_uri` 或 `deployment` 抛明确配置错误。
+- **`AI` 预设**：新增 `gemini` 预设（别名 `google`），默认模型 `gemini-2.5-flash`。
+- **测试与示例**：新增 `tests/ProviderEcosystemTest.php`（10 用例 / 101 断言：头合并/覆盖/移除、Anthropic 版本头、Azure URL/api-key/流式/校验、Gemini 请求体/工具/多模态/JSON Schema/工具历史、流式增量与 `streamResponse()` 端到端、错误映射与工厂、`AI::preset('gemini')`、embedder/reranker 头透传）；新增离线示例 `examples/provider-ecosystem.php`；新增 `docs/providers.md`，更新 `docs/configuration.md`、`docs/getting-started.md`、`config/relay.php`、中英 README。全量 **718 tests / 2831 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.8.0] - 2026-12-17
 
 ### Added — 响应缓存扩展、Embedding 可靠性包装、JSON / CSV 加载器

@@ -33,7 +33,7 @@
 | **PHP** | 7.4 – 8.x | 8.2+ | 8.2+ |
 | **框架绑定** | 无 —— Laravel / Symfony / Hyperf / ThinkPHP 桥接均为可选 | 无 | 必须 Laravel 11+ |
 | **运行时依赖** | 只有 `psr/log` —— HTTP 走内建 cURL，Guzzle / PSR-18 可选 | PSR-18 + `php-http/discovery` | Laravel / `illuminate/*` |
-| **Provider** | 内置 DeepSeek、通义、Kimi、智谱、硅基流动、OpenAI、Claude、Ollama 预设 | OpenAI 协议；可用自定义 `base_uri` 接兼容端点 | 多驱动（OpenAI、Anthropic、Gemini、Ollama 等） |
+| **Provider** | 内置 DeepSeek、通义、Kimi、智谱、硅基流动、OpenAI、Claude、Gemini、Azure OpenAI、Ollama 预设 | OpenAI 协议；可用自定义 `base_uri` 接兼容端点 | 多驱动（OpenAI、Anthropic、Gemini、Ollama 等） |
 | **自动降级链** | 内建：重试 → 降级 → 熔断 | — | — |
 | **客户端限流 / 预算上限** | `RateLimitGuard` + `BudgetGuard` | — | — |
 | **结构化输出** | JSON Schema + 本地修复 + 重问 | — | JSON Schema |
@@ -212,7 +212,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **一行接入的 `AI` 门面** — 内置 DeepSeek / 通义 / Kimi / 智谱 / 硅基流动 / OpenAI / Claude / Ollama 预设；`ask()` / `askStream()` / `askJson()` / `askBatch()` 自动记住默认链和模型，随时用 `relay()` 回到底层网关。
 - **框架无关** — HTTP 走 Relay 自己的传输层（内建 cURL，含流式与真并发），Guzzle / PSR-18 只作可选替换；日志遵循 PSR-3；不碰任何框架的服务容器。见 [HTTP 传输层](./docs/http-transport.md)。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
-- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages 协议（Claude 全系）。
+- **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages（Claude 全系）、**Google Gemini 原生协议**（流式、工具调用、多模态、推理/usage 映射）与 **Azure OpenAI 预设**（部署 URL + `api-version` + `api-key`）。所有 provider 支持自定义 `headers`（企业网关签名、租户路由），大小写不敏感覆盖默认头、`null` 移除默认头。见 [Provider 接入](./docs/providers.md)。
 - **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
 - **重试 + 降级链** — 每个 provider 失败后按可插拔策略退避重试（默认固定延迟，可选指数退避 + jitter），仍失败则自动切下一个。
 - **事件钩子** — `onRetry` / `onFallback` 回调，挂钩子做监控、告警或自定义熔断逻辑，不侵入库本身。
@@ -259,6 +259,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [各框架接入总览](./docs/frameworks.md) — Laravel / Hyperf / ThinkPHP / Symfony / 原生 PHP 一页式接入矩阵
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
+- [Provider 接入](./docs/providers.md) — OpenAI-compatible / Anthropic / Gemini 原生 / Azure OpenAI / Ollama；自定义请求头与协议映射
 - [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、超时、自定义传输
 - [升级到 v2](./UPGRADING.md) — Guzzle 变成可选后有哪些变化，四类需要动手的情况
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化、上下文超长自动裁剪
@@ -361,6 +362,7 @@ composer test
 | `semantic-cache.php` | 语义相似缓存 + 内存向量库（完全离线） |
 | `milvus-config.php` | Milvus 完整配置：全部配置键、知识库、语义缓存、框架配置形态（默认只打印，不联网） |
 | `anthropic.php` | Anthropic provider 与跨协议降级 |
+| `provider-ecosystem.php` | 离线：自定义请求头、Azure OpenAI 预设、Gemini 原生协议请求/响应/流式 |
 
 ## API 稳定性（v1.0）
 

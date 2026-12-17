@@ -83,12 +83,16 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 | 键 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `name` | `string` | ✓ | 链里引用的名字，如 `'deepseek'` |
-| `api_key` | `string` | ✓ | 非空 |
-| `base_uri` | `string` | ✓ | OpenAI-compatible 填到 `/v1`；Anthropic 填到 `/v1` |
-| `type` | `string` | | `'openai'`（默认）或 `'anthropic'` |
+| `api_key` | `string` | ✓ | 非空（`ollama` 可省略） |
+| `base_uri` | `string` | 视 type | `openai`/`anthropic`/`ollama` 必填（OpenAI-compatible / Anthropic 填到 `/v1`）；`gemini` 默认 `https://generativelanguage.googleapis.com`；`azure` 可用 `resource` 或完整部署地址 |
+| `type` | `string` | | `'openai'`（默认）/ `'anthropic'` / `'ollama'` / `'gemini'`（别名 `google`）/ `'azure'`；详见 [providers.md](./providers.md) |
+| `headers` | `array` | | 自定义请求头（大小写不敏感覆盖默认头；值为 `null` 移除默认头），如 `['X-Tenant' => 'acme']` |
+| `query` | `array` | | 追加到请求 URL 的查询参数（`openai`/`ollama`），如 `['api-version' => '...']` |
+| `anthropic_version` | `string` | | `anthropic` 专用，默认 `2023-06-01` |
+| `resource` / `deployment` / `api_version` | `string` | | `azure` 专用：资源名（拼 `https://<resource>.openai.azure.com`）、部署名、`api-version`（默认 `2024-10-21`） |
 | `client` | `Transport\|ClientInterface` | | 自定义 HTTP 客户端：任意 `Relay\Http\Transport`、Guzzle client 或 PSR-18 client；省略时用内建 cURL 传输（零依赖，含流式与并发），见 [http-transport.md](./http-transport.md) |
 
-被 OpenAI-compatible 协议覆盖的服务：OpenAI、DeepSeek、通义（DashScope compatible-mode）、Moonshot、智谱、本地 Ollama / vLLM。
+被 OpenAI-compatible 协议覆盖的服务：OpenAI、DeepSeek、通义（DashScope compatible-mode）、Moonshot、智谱、本地 Ollama / vLLM；另有 `type => 'azure'` 预设（Azure OpenAI）。原生协议支持 Anthropic Messages（`anthropic`）与 Google Gemini（`gemini`），均支持流式与工具调用。
 
 ## `retry_strategy` 取值
 

@@ -33,7 +33,7 @@ If you write plain PHP / Symfony / Slim backend APIs and want DeepSeek, Qwen or 
 | **PHP** | 7.4 – 8.x | 8.2+ | 8.2+ |
 | **Framework lock-in** | None — Laravel / Symfony / Hyperf / ThinkPHP bridges are optional | None | Laravel 11+ |
 | **Runtime dependencies** | `psr/log` only — HTTP is built-in cURL; Guzzle/PSR-18 optional | PSR-18 + `php-http/discovery` | Laravel / `illuminate/*` |
-| **Providers** | Presets for DeepSeek, Qwen, Kimi, Zhipu, SiliconFlow, OpenAI, Claude, Ollama | OpenAI protocol; any compatible `base_uri` | Multi-driver (OpenAI, Anthropic, Gemini, Ollama, …) |
+| **Providers** | Presets for DeepSeek, Qwen, Kimi, Zhipu, SiliconFlow, OpenAI, Claude, Gemini, Azure OpenAI, Ollama | OpenAI protocol; any compatible `base_uri` | Multi-driver (OpenAI, Anthropic, Gemini, Ollama, …) |
 | **Automatic failover chain** | Built in: retry → fallback → circuit breaker | — | — |
 | **Client-side rate limit / USD budget** | `RateLimitGuard` + `BudgetGuard` | — | — |
 | **Structured output** | JSON Schema + local repair + re-ask | — | JSON Schema |
@@ -218,7 +218,7 @@ See [docs/agent.md](./docs/agent.md) (loop detection, error feedback, multiple t
 - **One-line setup with `AI`** — presets for DeepSeek / Qwen / Kimi / Zhipu / SiliconFlow / OpenAI / Claude / Ollama; `ask()` / `askStream()` / `askJson()` / `askBatch()` remember the default chain and model, and drop down to the low-level `Relay` at any time.
 - **Framework-agnostic** — HTTP through Relay's own transport layer (cURL, streaming and real concurrency included) with Guzzle / PSR-18 as optional drop-ins, logging via PSR-3, never touches any framework's service container. See [HTTP transport](./docs/http-transport.md).
 - **Laravel / Symfony bridges** — array-driven config, thin ServiceProvider / Bundle shells; framework packages are `suggest`-only, never forced.
-- **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models).
+- **One protocol, many models** — any vendor with an OpenAI-compatible `/chat/completions`: OpenAI, DeepSeek, Qwen, Moonshot, Zhipu, local Ollama/vLLM; plus a built-in Anthropic Messages provider (all Claude models), a **native Google Gemini provider** (streaming, tool calls, multimodal, reasoning/usage mapping) and an **Azure OpenAI preset** (deployment URL + `api-version` + `api-key`). Every provider accepts custom `headers` (gateway signatures, tenant routing) with case-insensitive overrides and `null` to remove a default header. See [Providers](./docs/providers.md).
 - **Zero-key local loop (Ollama)** — `AI::ollama()` / `RelayFactory::ollama()` run chat with no API key; `OllamaEmbedder` handles both native `/api/embed` and OpenAI-compatible `/v1/embeddings`, so generation + vectorization + RAG stay fully offline and free. See [Ollama](./docs/ollama.md).
 - **Retry + fallback chain** — pluggable backoff per provider (linear by default, exponential + jitter optional), automatic failover to the next one.
 - **Event hooks** — `onRetry` / `onFallback` callbacks for monitoring, alerting or custom logic, without touching the library.
@@ -267,6 +267,7 @@ All guides are in Chinese; code samples are language-neutral.
 - [Framework quick start](./docs/frameworks.md) — one-page setup for Laravel / Hyperf / ThinkPHP / Symfony / plain PHP
 - [Getting started](./docs/getting-started.md) — install → production config, troubleshooting table
 - [Configuration reference](./docs/configuration.md) — every config key of `RelayFactory` / `config/relay.php`
+- [Providers](./docs/providers.md) — OpenAI-compatible / Anthropic / native Gemini / Azure OpenAI / Ollama; custom request headers and protocol mapping
 - [HTTP transport](./docs/http-transport.md) — the three-method transport contract, cURL vs Guzzle vs PSR-18, timeouts, custom transports
 - [Upgrading to v2](./UPGRADING.md) — what changed when Guzzle became optional, and the four migration cases
 - [Reliability](./docs/reliability.md) — typed exceptions, 429 Retry-After (+ clamp), linear / exponential retry strategies, circuit breaker with cross-request state persistence, context-overflow auto-trim
@@ -370,6 +371,7 @@ the environment; `context-trimming.php` is fully offline:
 | `rag-advanced.php` | offline: query rewriting + metadata filter + source breadcrumbs + injection isolation |
 | `milvus-config.php` | complete Milvus config: all keys, knowledge base, semantic cache, framework shapes (preview only, no network) |
 | `anthropic.php` | Anthropic provider with cross-protocol fallback |
+| `provider-ecosystem.php` | Offline: custom headers, Azure OpenAI preset, native Gemini request/response/stream |
 
 ## API stability (v1.0)
 
