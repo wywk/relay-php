@@ -167,7 +167,49 @@ $result = $client->callTool('long_task', ['x' => 1], [
 ```
 
 - 未显式传 `progress_token` 但传了 `on_progress` 时自动生成 token；只回调匹配该 token 的 `notifications/progress`；请求结束自动注销回调。
-- 取消（`notifications/cancelled`）未实现；长任务如需中断请用较短 `timeout`。
+- 取消：见下节 Phase 3。
+
+## 3·六、Phase 3：双向请求、取消与 GET SSE 轮询（v2.7.0）
+
+### server 发起的请求（`onRequest`）
+
+```php
+$client->onRequest('roots/list', static function (array $params): array {
+    return ['roots' => [['uri' => 'file:///workspace', 'name' => 'workspace']]];
+});
+$client->onRequest('sampling/createMessage', static function (array $params): array {
+    // 调用自家模型生成结果后返回 {role, content, model, stopReason, ...}
+});
+$client->onRequest('elicitation/create', static function (array $params): array {
+    return ['action' => 'accept', 'content' => ['confirm' => true]];
+});
+```
+
+- 注册回调收到解码后的 `params`，返回值作为 JSON-RPC `result`（`null` / `[]` 编码为 `{}`）；抛 `McpException` 时按它的 `rpcCode()` / `rpcData()` 回错误对象，其他异常回 `-32603`。
+- `ping` 内建默认回 `{}`（可用 `onRequest('ping', ...)` 覆盖）；未注册的方法仍回 `-32601`。
+- 无论是等待普通响应期间收到的 server 请求，还是通过 `pollNotifications()` / `HttpTransport::poll()` 在后台流收到的，都会自动分发并回复。HTTP 传输下对 server 请求的回复（带 id、无 method 的响应）按通知方式 POST 并接受 2xx/202，不会被误判为新请求。
+
+### 取消（`notifications/cancelled`）
+
+- 请求超时（默认行为，`'cancel_on_timeout' => false` 可关闭）会自动发送 `notifications/cancelled`，`params = {requestId, reason}`，随后照常抛超时 `McpException`；发送失败不会掩盖超时异常。
+- `$client->cancel($requestId, $reason)` 可手动取消某个请求 id。
+
+### HTTP GET SSE 后台流轮询（`HttpTransport::poll`）
+
+```php
+$transport = new HttpTransport('https://mcp.example.com/mcp', [
+    'headers' => ['Authorization' => 'Bearer ...'],
+    'timeout' => 30.0,
+]);
+$client = new McpClient($transport);
+$client->initialize();
+
+$notifications = $client->pollNotifications(5.0); // 在 5 秒窗口内等待推送并分发 server 请求
+```
+
+- `HttpTransport::poll(float $timeout = 1.0): ?array`：向端点发 `GET`（`Accept: text/event-stream`），携带 `Mcp-Session-Id`、`MCP-Protocol-Version`、自定义头以及上次 SSE `id:` 记下的 `Last-Event-ID`，读取 SSE 帧直到拿到一条消息或超时；超时/连接中断返回 `null` 并递增 `reconnectCount()`，下次调用自动重连带 `Last-Event-ID`；HTTP 4xx/5xx 抛 `McpException`（带状态码）。`lastEventId()` / `reconnectCount()` / `lastPollError()` 可用于观测。
+- `McpClient::pollNotifications($timeout)`：`$timeout > 0` 且传输提供 `poll()` 时走阻塞轮询；否则退回 `receive($timeout)`；返回期间收集到的通知数组，遇到 server 请求自动回复。
+- **仍是同步轮询**：没有后台线程/常驻协程，需要调用方在轮次间隙主动 `pollNotifications()`（例如 `AgentRunner` 的 `before_turn` 钩子里顺手轮询一次）；每次 `poll()` 结束都会关闭当前 GET 流，下一次重新连接。
 
 ## 4. 安全与边界
 
@@ -175,13 +217,12 @@ $result = $client->callTool('long_task', ['x' => 1], [
 - 命令不走 shell，但 server 进程会继承当前环境变量（`env` 是在其上合并）。
 - 不要跨请求长期复用同一个 client 实例于并发场景：stdio 是单连接、单请求-响应；在 PHP-FPM 里按需创建、用完 `close()` 即可（构造本身零 IO）。
 
-### 仍未实现的行为（截至 v2.3.0）
+### 仍未实现的行为（截至 v2.7.0）
 
-- **HTTP 长连接 GET SSE 后台流 / 自动重连**：`HttpTransport` 只在请求-响应周期内捕获 SSE 帧里的通知；server 只能通过独立 GET 流推送的通知不会被实时读取。静态鉴权头已支持，OAuth 动态授权流程未实现。
-- **取消**：`notifications/cancelled` 未实现；仅支持 `callTool` 的 `timeout`。
-- **其他能力**：`roots`、`sampling`、`elicitation` 等 server 发起的请求仍统一回 JSON-RPC `-32601`。
+- **OAuth 动态授权流程**：认证仍靠静态 headers（`Authorization: Bearer ...` 等）；长连接 GET SSE 目前是 `poll()` 轮询模式而非后台常驻线程（每次 poll 结束会重连）。
+- **并发**：`McpClient` 仍是同步一问一答，同一 client 的并发调用会串行化（stdio 与 HTTP 传输均如此）。
 - 工具重名：清洗/加前缀后若仍重名，后注册的覆盖先注册的（与 `ToolRegistry` 语义一致）。
-- `McpClient` 仍是同步一问一答：同一 client 的并发调用会串行化（stdio 与当前 HTTP 传输均如此）。
+- server 发起的 `sampling` / `roots` / `elicitation` 请求协议层已打通（`onRequest`），但 Relay 不内建采样/审批 UI 逻辑，需要应用提供对应回调。
 
 ## 真实 server 冒烟验证
 

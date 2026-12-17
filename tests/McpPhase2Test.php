@@ -337,6 +337,49 @@ final class McpPhase2Test extends TestCase
         self::assertSame(['early-result', 'late-result'], $result->toolResults);
     }
 
+    public function testHttpGetSsePollingUsesLastEventIdAndPostsServerRequestReplies(): void
+    {
+        $transport = new HttpTransport(self::$base.'/mcp', [
+            'headers' => ['Authorization' => 'Bearer test-token'],
+            'timeout' => 5.0,
+        ]);
+
+        $transport->send([
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'initialize',
+            'params' => [
+                'protocolVersion' => '2025-06-18',
+                'capabilities' => new \stdClass(),
+                'clientInfo' => ['name' => 'relay-test', 'version' => '1.0'],
+            ],
+        ]);
+        self::assertNotNull($transport->receive(0.0));
+        self::assertSame('sess-relay-1', $transport->sessionId());
+
+        $first = $transport->poll(3.0);
+        self::assertIsArray($first);
+        self::assertSame('notifications/message', $first['method']);
+        self::assertSame('hello from GET SSE', $first['params']['data']);
+        self::assertSame('7', $transport->lastEventId());
+
+        // Second poll reconnects with Last-Event-ID: 7; the fixture then sends
+        // a server-initiated roots/list request with id 8.
+        $second = $transport->poll(3.0);
+        self::assertIsArray($second);
+        self::assertSame(77, $second['id']);
+        self::assertSame('roots/list', $second['method']);
+        self::assertSame('8', $transport->lastEventId());
+
+        // Replying to the server request is POSTed without a method -> 202.
+        $transport->send([
+            'jsonrpc' => '2.0',
+            'id' => 77,
+            'result' => ['roots' => [['uri' => 'file:///workspace']]],
+        ]);
+        self::assertSame(0, $transport->reconnectCount());
+    }
+
     private static function freePort(): int
     {
         $socket = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);

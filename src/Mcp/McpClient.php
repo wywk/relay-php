@@ -7,14 +7,17 @@ namespace Relay\Mcp;
 /**
  * Synchronous MCP (Model Context Protocol) client over JSON-RPC 2.0.
  *
- * Phase 1 scope — deliberately small and dependency-free:
- *  - one transport: stdio (local server process); pass any McpTransport to the
- *    constructor for tests or custom transports
- *  - the handshake: `initialize` -> `notifications/initialized`
- *  - tool discovery and execution: `tools/list` (cursor pagination included)
- *    and `tools/call`
- *  - no resources / prompts / sampling / elicitation; server-initiated requests
- *    are answered with JSON-RPC error -32601 (method not supported)
+ * Current scope — deliberately small and dependency-free:
+ *  - transports: stdio (local server process) and Streamable HTTP (HttpTransport,
+ *    including GET SSE polling); pass any McpTransport to the constructor
+ *  - handshake: `initialize` -> `notifications/initialized`
+ *  - tools: `tools/list` (cursor pagination) and `tools/call` (timeout /
+ *    progress callbacks / timeout cancellation)
+ *  - resources / prompts read-only APIs
+ *  - server-initiated requests via onRequest() (roots / sampling / elicitation;
+ *    ping answered automatically; unsupported methods reply -32601)
+ *  - notifications buffered + onNotification handlers; pollNotifications()
+ *    drains queues and, with HttpTransport, polls the GET SSE stream
  *
  * Typical use:
  *
@@ -59,11 +62,16 @@ final class McpClient
 
     private bool $includeIcons;
 
+    private bool $cancelOnTimeout;
+
     /** @var list<array<string, mixed>> buffered server notifications not yet drained */
     private array $notifications = [];
 
     /** @var list<callable> fn(array $notification): void */
     private array $notificationHandlers = [];
+
+    /** @var array<string, callable> server-initiated request method => fn(array $params): mixed */
+    private array $requestHandlers = [];
 
     /**
      * @param array<string, mixed> $options client_name, client_version,
@@ -71,12 +79,16 @@ final class McpClient
      *        include_icons (default false: drop the presentational
      *        serverInfo.icons array, which can be hundreds of KB of base64
      *        SVG/PNG data URIs on servers like server-everything; pass true
-     *        to keep the initialize result verbatim)
+     *        to keep the initialize result verbatim),
+     *        cancel_on_timeout (bool, default true: send
+     *        notifications/cancelled when a request times out)
      */
     public function __construct(McpTransport $transport, array $options = [])
     {
         $this->transport = $transport;
         $this->includeIcons = (bool) ($options['include_icons'] ?? false);
+        $this->cancelOnTimeout = ! array_key_exists('cancel_on_timeout', $options)
+            || (bool) $options['cancel_on_timeout'];
         $this->timeout = isset($options['timeout']) && is_numeric($options['timeout'])
             ? max(0.01, (float) $options['timeout'])
             : 30.0;
@@ -510,9 +522,55 @@ final class McpClient
     }
 
     /**
+     * Register a handler for server-initiated requests (JSON-RPC messages
+     * carrying both an id and a method): `roots/list`, `sampling/createMessage`,
+     * `elicitation/create`, etc. The handler receives the decoded params array
+     * and returns the JSON-RPC `result` value (arrays/scalars are encoded as-is;
+     * null / empty array becomes `{}`). Throwing McpException replies with its
+     * rpcCode()/rpcData(); any other Throwable replies with -32603.
+     *
+     * `ping` is answered with `{}` out of the box unless you override it.
+     * Unregistered methods keep replying with -32601 until a handler is set.
+     */
+    public function onRequest(string $method, callable $handler): self
+    {
+        if (trim($method) === '') {
+            throw new McpException('MCP request method must not be empty.');
+        }
+        $this->requestHandlers[$method] = $handler;
+
+        return $this;
+    }
+
+    /**
+     * Send `notifications/cancelled` for a request id (fire-and-forget). Used
+     * automatically on timeouts when cancel_on_timeout is enabled; call it
+     * directly when aborting a tool call early for another reason.
+     *
+     * @param int|string $requestId
+     */
+    public function cancel($requestId, string $reason = ''): void
+    {
+        if ($this->closed) {
+            return;
+        }
+        $params = ['requestId' => $requestId];
+        if ($reason !== '') {
+            $params['reason'] = $reason;
+        }
+        $this->notify('notifications/cancelled', $params);
+    }
+
+    /**
      * Read pending messages from the transport without sending a request.
      * Useful for HTTP transports (drain notifications queued after a response)
      * or stdio servers that push notifications between calls.
+     *
+     * When $timeoutSeconds > 0 and the transport exposes poll($timeout)
+     * (HttpTransport does — GET SSE background stream with Last-Event-ID
+     * reconnection), blocking polls use it; otherwise receive($timeout) is used.
+     * Server-initiated requests encountered here are dispatched to onRequest()
+     * handlers automatically.
      *
      * @return list<array<string, mixed>> notifications captured during the poll
      */
@@ -524,21 +582,36 @@ final class McpClient
 
         $deadline = microtime(true) + max(0.0, $timeoutSeconds);
         $found = [];
+        $pollable = method_exists($this->transport, 'poll');
 
         while (true) {
             $remaining = $deadline - microtime(true);
             try {
-                $message = $this->transport->receive(max(0.001, $remaining));
+                $message = $this->transport->receive(0.0);
+                if ($message === null && $timeoutSeconds > 0) {
+                    if ($remaining <= 0) {
+                        break;
+                    }
+                    if ($pollable) {
+                        $message = $this->transport->poll($remaining);
+                    } else {
+                        $message = $this->transport->receive(max(0.001, $remaining));
+                    }
+                }
             } catch (\Throwable $e) {
                 break;
             }
             if ($message === null) {
                 break;
             }
+
             if (! array_key_exists('id', $message) || $message['id'] === null) {
                 $this->recordNotification($message);
                 $found[] = $message;
+            } elseif (isset($message['method']) && is_string($message['method'])) {
+                $this->handleServerRequest($message);
             }
+
             if (microtime(true) >= $deadline) {
                 break;
             }
@@ -608,12 +681,12 @@ final class McpClient
             while (true) {
                 $remaining = $deadline - microtime(true);
                 if ($remaining <= 0) {
-                    throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $effectiveTimeout));
+                    throw $this->timeoutException($method, $id, $effectiveTimeout);
                 }
 
                 $message = $this->transport->receive($remaining);
                 if ($message === null) {
-                    throw new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $effectiveTimeout));
+                    throw $this->timeoutException($method, $id, $effectiveTimeout);
                 }
 
                 // Notifications (no id) are not responses to us: record them,
@@ -623,18 +696,11 @@ final class McpClient
                     continue;
                 }
 
-                // A server-initiated request (sampling, roots, ...) has both id and
-                // method. Phase 1/2 implement none of them; answer so the server
-                // does not wait forever, then keep waiting for our own response.
+                // A server-initiated request (ping, roots/list, sampling, ...)
+                // has both id and method: dispatch to onRequest() handlers (or
+                // answer -32601 when unsupported), then keep waiting.
                 if (isset($message['method']) && is_string($message['method'])) {
-                    $this->transport->send([
-                        'jsonrpc' => '2.0',
-                        'id' => $message['id'],
-                        'error' => [
-                            'code' => -32601,
-                            'message' => 'Method not supported by '.$this->clientName.': '.$message['method'],
-                        ],
-                    ]);
+                    $this->handleServerRequest($message);
                     continue;
                 }
 
@@ -673,6 +739,67 @@ final class McpClient
                 }
             }
         }
+    }
+
+    /**
+     * Reply to a server-initiated JSON-RPC request using onRequest() handlers.
+     *
+     * @param array<string, mixed> $message
+     */
+    private function handleServerRequest(array $message): void
+    {
+        $method = isset($message['method']) && is_string($message['method']) ? $message['method'] : '';
+        $params = isset($message['params']) && is_array($message['params']) ? $message['params'] : [];
+        $reply = ['jsonrpc' => '2.0', 'id' => $message['id']];
+
+        try {
+            if ($method === 'ping' && ! isset($this->requestHandlers['ping'])) {
+                $reply['result'] = new \stdClass();
+            } elseif (isset($this->requestHandlers[$method])) {
+                $result = ($this->requestHandlers[$method])($params);
+                if ($result === null || $result === []) {
+                    $result = new \stdClass();
+                }
+                $reply['result'] = $result;
+            } else {
+                $reply['error'] = [
+                    'code' => -32601,
+                    'message' => 'Method not supported by '.$this->clientName.': '.$method,
+                ];
+            }
+        } catch (McpException $e) {
+            $reply['error'] = [
+                'code' => $e->rpcCode() ?? -32603,
+                'message' => $e->getMessage(),
+            ];
+            $data = $e->rpcData();
+            if ($data !== null) {
+                $reply['error']['data'] = $data;
+            }
+        } catch (\Throwable $e) {
+            $reply['error'] = [
+                'code' => -32603,
+                'message' => sprintf('Internal error handling "%s": %s', $method, $e->getMessage()),
+            ];
+        }
+
+        $this->transport->send($reply);
+    }
+
+    private function timeoutException(string $method, int $id, float $timeout): McpException
+    {
+        if ($this->cancelOnTimeout) {
+            try {
+                $this->notify('notifications/cancelled', [
+                    'requestId' => $id,
+                    'reason' => sprintf('Request "%s" timed out after %.1fs.', $method, $timeout),
+                ]);
+            } catch (\Throwable $e) {
+                // Best effort: cancellation must never mask the timeout itself.
+            }
+        }
+
+        return new McpException(sprintf('MCP request "%s" timed out after %.1fs.', $method, $timeout));
     }
 
     /**

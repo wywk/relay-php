@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.7.0] - 2026-12-17
+
+### Added — MCP Phase 3：双向请求回调、取消与 HTTP GET SSE 轮询
+
+- **server 发起请求回调**：`McpClient::onRequest(string $method, callable $handler)` 注册 `roots/list`、`sampling/createMessage`、`elicitation/create` 等 server→client 请求处理；handler 接收 params 数组、返回值作为 JSON-RPC `result`（`null` / `[]` 编码为 `{}`）；抛 `McpException` 按其 `rpcCode()`/`rpcData()` 回复错误，其他异常回 `-32603`；`ping` 内建默认回 `{}`（可覆盖），未注册方法仍回 `-32601`。等待响应、`pollNotifications()`、`HttpTransport::poll()` 收到的 server 请求都会自动分发。`McpClient` 构造选项新增 `'cancel_on_timeout'`（bool，默认 true）。修正 `HttpTransport::send()` 把「带 id 无 method」的 JSON-RPC 响应误当请求的问题：此类回复按通知 POST 并接受 2xx/202。
+- **取消**：请求超时自动发送 `notifications/cancelled`（`params = {requestId, reason}`，发送失败不掩盖超时异常）；新增 `McpClient::cancel($requestId, string $reason = '')` 手动取消。
+- **HTTP GET SSE 轮询**：`HttpTransport::poll(float $timeout = 1.0): ?array` 通过 `GET`（`Accept: text/event-stream`，携带 `Mcp-Session-Id`、`MCP-Protocol-Version`、自定义头、SSE `id:` 记下的 `Last-Event-ID`）读取 SSE 帧直到拿到一条消息或超时；超时/断连返回 `null`、递增 `reconnectCount()`、记录 `lastPollError()`，下次自动带 `Last-Event-ID` 重连；HTTP 4xx/5xx 抛 `McpException`；新增 `lastEventId()` / `reconnectCount()` / `lastPollError()`。`McpClient::pollNotifications($timeout)` 在 `$timeout > 0` 且传输提供 `poll()` 时走阻塞轮询（否则退回 `receive($timeout)`），并对期间收到的 server 请求自动回复。
+- **测试与文档**：新增 `tests/McpPhase3Test.php` 4 用例 / 60 断言（onRequest/roots/ping/错误码与不支持方法、超时自动取消与禁用/手动取消、HttpTransport poll 的 GET 头/Last-Event-ID/重连统计/401/响应 POST 202、pollNotifications 分发 server 请求）与 `tests/McpPhase2Test.php` 新增真实 fixture GET SSE 用例（`/mcp` GET SSE + Last-Event-ID 切换 + server 请求回复 202；fixture 路由扩展 GET SSE 与响应消息 202 处理）；更新 `docs/mcp.md` 新增 Phase 3 章节与「仍未实现」边界、中英 README。全量 **674 tests / 2514 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.6.0] - 2026-12-16
 
 ### Added — PDF / DOCX 可选依赖桥接 + OTLP/OpenTelemetry TraceSink

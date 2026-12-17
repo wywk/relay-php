@@ -47,6 +47,39 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'DELETE') {
     return;
 }
 
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+    if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer test-token') {
+        emit_json(['error' => 'unauthorized'], 401);
+        return;
+    }
+    if (($_SERVER['HTTP_MCP_SESSION_ID'] ?? '') !== 'sess-relay-1'
+        || ($_SERVER['HTTP_MCP_PROTOCOL_VERSION'] ?? '') !== '2025-06-18'
+    ) {
+        emit_json(['error' => 'missing session id or protocol version'], 400);
+        return;
+    }
+    header('Content-Type: text/event-stream');
+    header('Cache-Control: no-cache');
+    $lastEventId = $_SERVER['HTTP_LAST_EVENT_ID'] ?? '';
+    if ($lastEventId === '7') {
+        echo "id: 8\n";
+        echo 'data: '.json_encode([
+            'jsonrpc' => '2.0',
+            'id' => 77,
+            'method' => 'roots/list',
+            'params' => [],
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n\n";
+    } else {
+        echo "id: 7\n";
+        echo 'data: '.json_encode([
+            'jsonrpc' => '2.0',
+            'method' => 'notifications/message',
+            'params' => ['level' => 'info', 'data' => 'hello from GET SSE'],
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n\n";
+    }
+    return;
+}
+
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
     http_response_code(405);
     return;
@@ -68,6 +101,16 @@ $method = isset($message['method']) && is_string($message['method']) ? $message[
 $params = isset($message['params']) && is_array($message['params']) ? $message['params'] : [];
 
 if ($id === null) {
+    http_response_code(202);
+    return;
+}
+
+// A response to a server-initiated request (id + result/error, no method).
+if (isset($message['result']) || isset($message['error'])) {
+    if ($method === '' && ($_SERVER['HTTP_MCP_SESSION_ID'] ?? '') !== 'sess-relay-1') {
+        emit_json(['error' => 'missing session id'], 400);
+        return;
+    }
     http_response_code(202);
     return;
 }
