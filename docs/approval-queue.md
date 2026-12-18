@@ -56,7 +56,7 @@ $queue = new ApprovalQueue($checkpoints, ['clock' => $clock]); // clock 可选
 
 | 方法 | 说明 |
 | --- | --- |
-| `pending(): list<array>` | 待审批运行（最旧优先）：`run_id`、`since`、`deadline`、`expired`、`completed_turns`、`pending_calls`（`ToolCall[]`）、`decisions`（已存决策）。惰性清理过期/不再等待的索引项 |
+| `pending(): list<array>` | 待审批运行（最旧优先）：`run_id`、`since`、`deadline`、`expired`、`completed_turns`、`pending_calls`（`ToolCall[]`，只含尚未产出结果的调用；v2.16.0 起选择性延迟审批中已自动执行的只读工具不再出现）、`decisions`（已存决策）。惰性清理过期/不再等待的索引项 |
 | `get(string $runId): ?array` | 单个待审批运行的详情；不在等待返回 `null` |
 | `decide($runId, $callId, $decision): void` | 记录一个决策（`bool` 或字符串；其它类型抛 `RelayException`）；`$runId` 必须正在等待审批且 `$callId` 存在 |
 | `approve($runId, $callId)` / `reject($runId, $callId, $reason = '')` | 快捷方法；`reason === ''` 时存 `false` |

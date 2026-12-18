@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.16.0] - 2026-12-18
+
+### Added — 流式延迟审批（`runResumableStreamed` + 选择性审批）+ AI 客服端到端服务教程
+
+- **`AgentRunner::runResumableStreamed(string $runId, string $prompt, array $history = [], ?callable $onDelta = null): AgentResult`**：`runResumable()` 的流式变体（v2.16.0）。每轮模型调用走 `Relay::streamResponse()`，`$onDelta` 实时收到 `StreamDelta`；同时保留检查点、`session`、`defer_approvals` 与 `awaiting_approval` 暂停语义，审批后可用 `resumeRun()` / `resumeRunStreamed()` 继续。适合 SSE 聊天端点等"边生成边推送 + 需要人工审批"的场景。
+- **选择性延迟审批（`approval_required` 过滤器）**：`AgentRunner` 新增选项 `'approval_required' => fn(Tool $tool, array $args): bool`。`defer_approvals => true` 时默认仍暂停该轮所有工具；配置过滤器后只有返回 `true` 的调用暂停等人工审批，其余调用（如只读的知识库检索、订单查询）**在同一轮立即执行**，输出写入检查点 `pendingOutputs`：
+  - `AgentResult::$pendingToolCalls` 与 `ApprovalQueue::pending()` 只列出真正待审批的调用（`ApprovalQueue::pending()` 同步过滤已有输出槽位的调用）；
+  - 恢复后按模型原始调用顺序回填全部结果（自动执行 + 审批结果），已执行的只读工具不会重复执行；审批被拒绝的敏感工具不执行并按既有语义回填拒绝错误；
+  - 若一轮里没有需要审批的调用则不暂停，走正常执行路径（延迟模式下不调用同步 `on_approval` 钩子）；
+  - 过滤器抛异常按安全拒绝处理（视为需要审批）并触发 `on_approval_error`；若在持久化暂停后、执行只读工具途中崩溃，恢复时对未执行的只读工具按过滤器自动放行，需审批调用仍 fail-closed（过期则全部拒绝）。
+- **AI 客服端到端示例 `examples/support-service/`**（可运行 Web 应用，零新增依赖）：
+  - `server.php`：PHP 内置服务器路由脚本，提供 `GET /`（聊天页）、`GET /api/health`、`POST /api/chat`（JSON）、`POST /api/chat/stream`（SSE：`start` / `delta` / `done` / `approval_required` / `error` + `[DONE]`）、`GET /api/approvals`、`POST /api/approvals/decide`；
+  - `app.php`：`SupportFileCacheStore`（文件版 `CacheStore`：临时文件 + 原子 rename、TTL，持久化 Session / CheckpointStore / ApprovalQueue / 检索缓存）、`SupportLocalEmbedder`（零依赖字符 n-gram 哈希向量）、`SupportDemoProvider`（无 API key 时的离线脚本化模型：意图识别、多轮订单号记忆、流式分片与 tool_calls 流式片段）、`SupportService`（`AI::agent()` + `Session` + `CheckpointStore` + `defer_approvals` + `approval_required` 只暂停 `refund_order`；工具 `search_kb` 混合检索 + 关键词精排 + 缓存、`lookup_order`、`refund_order`；系统提示词约束先检索再引用 `[来源: 文件]`；`chat` / `decide` / `pendingApprovals` / `health`）、`support_service()` 按环境变量选择离线演示或真实 OpenAI-compatible 模型（`DEEPSEEK_API_KEY` / `LLM_API_KEY` / `LLM_BASE_URI` / `LLM_MODEL` / `SUPPORT_OFFLINE` / `SUPPORT_DATA_DIR`）；
+  - `public/index.html`：单文件离线聊天页（SSE `ReadableStream` 解析、流式打字机气泡、引用来源与工具标签、审批卡片与待审批列表、会话 id 持久化、新会话按钮，全程 `textContent` 防 XSS）；
+  - `knowledge/*.md`：售后政策 / 配送说明 / 商品目录 3 个 Markdown 知识文件（12 个小节）；注意按 Markdown 小节切分入库时每个小节需要唯一 `source`（示例用 `文件名#序号` 并另存 `metadata['file']` 用于展示），否则 `KnowledgeBase` 的 `(index, source, chunk_index)` 向量 id 会互相覆盖。
+- **新增教程 `docs/tutorial-ai-service.md`**：架构图、离线/真实模型启动、环境变量、一次对话生命周期（含流式 + 审批暂停/恢复时序）、API/SSE 事件表、关键实现导览（`makeRunner` 装配、知识库坑、三种工具、文件缓存、离线模型）、前端说明、生产替换清单（Redis/真实 embedding/向量库/鉴权/脱敏/限流）、Nginx SSE 配置、排障表。`docs/tutorial.md` 末尾链接到教程（二）；`docs/checkpointing.md`、`docs/approval-queue.md`、`docs/agent.md` 补充 `approval_required` / `runResumableStreamed` 说明；中英 README 特性、教程索引与示例表同步。
+- **测试**：新增 `tests/ResumableStreamedTest.php`（4 用例 / 53 断言：流式普通回答 + Session 持久化、流式到延迟审批暂停再流式恢复、拒绝审批、选择性审批混合工具轮 / 只列出待审批调用 / 原始顺序回填 / 过滤器异常 fail-closed / 纯只读轮不暂停且清理检查点）。示例服务用 curl 在 PHP 7.4 与 8.2 实跑：健康检查、知识问答（12 段落检索命中正确小节）、订单查询、退款审批暂停/批准/拒绝、多轮会话记忆（先查订单再说"那帮我申请退款"沿用历史订单号）、SSE 流式与 `approval_required` 事件；`LLM_API_KEY=sk-dummy` 验证真实模型模式装配（mode=live）。全量 **808 tests / 4000 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.15.1] - 2026-12-18
 
 ### Docs & Examples — 客服机器人端到端教程补全（人工审批 + 评测回归）

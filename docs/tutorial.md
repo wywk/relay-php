@@ -464,6 +464,7 @@ php examples/tutorial-support-bot.php
 
 ## 下一步
 
+- 想把这套客服机器人真正上线（Web 聊天页 + SSE + 真实模型 + 跨请求会话 + 审批接口）？继续 [实战教程（二）：AI 客服服务](./tutorial-ai-service.md)。
 - 想深挖某一环？从 [文档索引](../README.md#documentation) 进入对应专题。
 - 想知道哪些能力是"零依赖默认、哪些需要外部服务"？见各专题文档开头的说明。
 - 所有能力都是**追加式 API**（v1.0 冻结），升级不会破坏你已写的代码。

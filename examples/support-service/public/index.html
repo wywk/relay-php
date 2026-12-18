@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay 优选 · AI 客服</title>
+<style>
+  :root {
+    --bg: #f4f6fb;
+    --panel: #ffffff;
+    --ink: #18212f;
+    --muted: #6b7788;
+    --line: #e3e8f0;
+    --brand: #2563eb;
+    --brand-dark: #1d4ed8;
+    --brand-soft: #eff4ff;
+    --ok: #0f9d6b;
+    --warn: #b45309;
+    --warn-bg: #fff7e6;
+    --warn-line: #f5c26b;
+    --danger: #c0392b;
+    --shadow: 0 12px 40px rgba(24, 33, 47, 0.08);
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 15% -10%, #e7efff 0%, transparent 55%), var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+  }
+  .app {
+    max-width: 880px;
+    margin: 0 auto;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 16px 14px;
+  }
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: rgba(255, 255, 255, 0.82);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 4px 18px rgba(24, 33, 47, 0.04);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 11px;
+    background: linear-gradient(135deg, #2563eb, #14b8a6);
+    color: #fff; font-weight: 700; font-size: 16px;
+    display: flex; align-items: center; justify-content: center;
+    flex: 0 0 auto;
+  }
+  .brand-title { font-weight: 650; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .brand-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .badge {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: var(--brand-soft); color: var(--brand-dark);
+    border: 1px solid #d6e2ff; white-space: nowrap;
+  }
+  .badge.demo { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+  .badge.live { background: #ecfdf5; color: #047857; border-color: #c7f0dd; }
+  .btn-ghost {
+    border: 1px solid var(--line); background: #fff; color: var(--ink);
+    border-radius: 10px; padding: 6px 10px; font-size: 13px; cursor: pointer;
+  }
+  .btn-ghost:hover { border-color: #c9d4e4; background: #fafcff; }
+
+  .chat {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 4px 10px;
+    scroll-behavior: smooth;
+  }
+  .welcome {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    padding: 26px 24px;
+    box-shadow: var(--shadow);
+    text-align: center;
+  }
+  .welcome h1 { margin: 0 0 6px; font-size: 20px; }
+  .welcome p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+  .prompts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .prompt-chip {
+    border: 1px solid #dbe4f3; background: #f8faff; color: #27415f;
+    border-radius: 999px; padding: 7px 12px; font-size: 13px; cursor: pointer;
+    transition: all .15s ease;
+  }
+  .prompt-chip:hover { border-color: #b9cdf0; background: #eef4ff; color: var(--brand-dark); transform: translateY(-1px); }
+
+  .pending-panel { margin-bottom: 14px; }
+  .pending-card {
+    background: var(--warn-bg); border: 1px solid var(--warn-line);
+    border-radius: 14px; padding: 12px 14px; margin-top: 8px;
+  }
+  .pending-title { font-size: 13px; font-weight: 650; color: var(--warn); margin-bottom: 6px; }
+
+  .msg-row { display: flex; gap: 10px; margin: 14px 0; align-items: flex-start; }
+  .msg-row.user { flex-direction: row-reverse; }
+  .avatar {
+    width: 32px; height: 32px; border-radius: 10px; flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 650; margin-top: 2px;
+  }
+  .msg-row.assistant .avatar { background: #e8f1ff; color: var(--brand-dark); }
+  .msg-row.user .avatar { background: #1e293b; color: #fff; }
+  .bubble {
+    max-width: 78%;
+    border-radius: 16px;
+    padding: 11px 14px;
+    box-shadow: 0 2px 8px rgba(24, 33, 47, 0.04);
+    word-break: break-word;
+  }
+  .msg-row.assistant .bubble { background: var(--panel); border: 1px solid var(--line); border-top-left-radius: 5px; }
+  .msg-row.user .bubble { background: linear-gradient(135deg, #2f6bf0, #2563eb); color: #fff; border-top-right-radius: 5px; }
+  .answer-text { white-space: pre-wrap; }
+  .answer-text.streaming::after {
+    content: "▍"; color: var(--brand); margin-left: 2px;
+    animation: blink 1s steps(2, start) infinite;
+  }
+  @keyframes blink { to { visibility: hidden; } }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11.5px; border-radius: 999px; padding: 3px 8px;
+    background: #f1f5fb; color: #4b5d75; border: 1px solid #e1e8f3;
+  }
+  .chip.tool { background: #eef8f4; color: #0f7355; border-color: #cdece0; }
+  .chip.source { background: #f3f0ff; color: #5b3fc4; border-color: #e2dcff; }
+
+  .approval-card {
+    margin-top: 10px; background: var(--warn-bg);
+    border: 1px solid var(--warn-line); border-radius: 12px; padding: 11px 12px;
+  }
+  .approval-head { font-size: 13px; font-weight: 650; color: var(--warn); display: flex; align-items: center; gap: 6px; }
+  .approval-body { font-size: 13px; color: #6b4a12; margin: 6px 0 9px; white-space: pre-wrap; }
+  .approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn-approve, .btn-reject {
+    border: 0; border-radius: 9px; padding: 7px 12px; font-size: 13px; cursor: pointer; font-weight: 600;
+  }
+  .btn-approve { background: #16a36a; color: #fff; }
+  .btn-approve:hover { background: #128a5a; }
+  .btn-reject { background: #fff; color: #b91c1c; border: 1px solid #f1b7b2; }
+  .btn-reject:hover { background: #fef2f2; }
+  .btn-approve:disabled, .btn-reject:disabled { opacity: .55; cursor: not-allowed; }
+  .approval-status { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  .approval-status.ok { color: var(--ok); }
+  .approval-status.no { color: var(--danger); }
+  .approval-status.working { color: var(--warn); }
+
+  .error-bubble { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+
+  .composer {
+    flex: 0 0 auto;
+    display: flex; align-items: flex-end; gap: 8px;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 8px 8px 8px 14px;
+    box-shadow: var(--shadow);
+  }
+  .composer textarea {
+    flex: 1 1 auto; border: 0; outline: 0; resize: none;
+    font: inherit; color: var(--ink); background: transparent;
+    padding: 6px 0; max-height: 120px; min-height: 24px; line-height: 1.5;
+  }
+  .composer textarea::placeholder { color: #93a0b3; }
+  .send-btn {
+    border: 0; border-radius: 11px; background: var(--brand); color: #fff;
+    font-weight: 650; padding: 9px 16px; cursor: pointer; font-size: 14px; flex: 0 0 auto;
+  }
+  .send-btn:hover { background: var(--brand-dark); }
+  .send-btn:disabled { opacity: .55; cursor: not-allowed; }
+  .footnote { text-align: center; color: #94a1b3; font-size: 11.5px; margin-top: 8px; }
+
+  @media (max-width: 600px) {
+    .app { padding: 10px 8px 8px; }
+    .bubble { max-width: 86%; }
+    .brand-sub { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">客</div>
+      <div style="min-width:0">
+        <div class="brand-title">Relay 优选 · AI 客服</div>
+        <div class="brand-sub" id="brand-sub">正在连接服务…</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="badge demo" id="mode-badge">加载中</span>
+      <button class="btn-ghost" id="new-session" type="button">新会话</button>
+    </div>
+  </header>
+
+  <main class="chat" id="chat">
+    <section class="welcome" id="welcome">
+      <h1>您好，有什么可以帮您？</h1>
+      <p>我可以查售后政策、追踪订单物流，也可以帮您提交退款申请（需主管审批）。</p>
+      <div class="prompts">
+        <button class="prompt-chip" type="button">七天无理由退货怎么操作？</button>
+        <button class="prompt-chip" type="button">退货后退款多久到账？</button>
+        <button class="prompt-chip" type="button">帮我查订单 ORD-2024-8891 到哪了？</button>
+        <button class="prompt-chip" type="button">订单 ORD-2024-8891 商品破损，我要申请退款</button>
+      </div>
+    </section>
+    <section class="pending-panel" id="pending-panel"></section>
+    <section id="messages"></section>
+  </main>
+
+  <form class="composer" id="composer">
+    <textarea id="input" rows="1" placeholder="输入您的问题，Enter 发送，Shift + Enter 换行…"></textarea>
+    <button class="send-btn" id="send" type="submit">发送</button>
+  </form>
+  <div class="footnote">离线演示模式无需 API Key；配置 DEEPSEEK_API_KEY 后自动接入真实模型。涉及退款的操作会暂停并等待主管审批。</div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var STORAGE_KEY = 'relay_support_session_id';
+  var messagesEl = document.getElementById('messages');
+  var welcomeEl = document.getElementById('welcome');
+  var pendingPanel = document.getElementById('pending-panel');
+  var chatEl = document.getElementById('chat');
+  var inputEl = document.getElementById('input');
+  var sendBtn = document.getElementById('send');
+  var composerEl = document.getElementById('composer');
+
+  var busy = false;
+  var sessionId = localStorage.getItem(STORAGE_KEY);
+  if (!sessionId) {
+    sessionId = 'web-' + randomId();
+    localStorage.setItem(STORAGE_KEY, sessionId);
+  }
+  var handledApprovals = {};
+
+  function randomId() {
+    var bytes = new Uint8Array(6);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (var i = 0; i < bytes.length; i++) { bytes[i] = Math.floor(Math.random() * 256); }
+    }
+    return Array.prototype.map.call(bytes, function (b) {
+      return b.toString(16).padStart(2, '0');
+    }).join('');
+  }
+
+  function scrollToBottom() {
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
+  function node(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) { el.className = className; }
+    if (text !== undefined && text !== null) { el.textContent = String(text); }
+    return el;
+  }
+
+  function addRow(role) {
+    if (welcomeEl && welcomeEl.parentNode) {
+      welcomeEl.style.display = 'none';
+    }
+    var row = node('div', 'msg-row ' + role);
+    var avatar = node('div', 'avatar', role === 'user' ? '我' : '客');
+    var bubble = node('div', 'bubble');
+    if (role === 'assistant') {
+      bubble.appendChild(node('div', 'answer-text', ''));
+    }
+    row.appendChild(avatar);
+    row.appendChild(bubble);
+    messagesEl.appendChild(row);
+    scrollToBottom();
+    return { row: row, bubble: bubble };
+  }
+
+  function appendUser(text) {
+    var refs = addRow('user');
+    refs.bubble.textContent = text;
+    return refs;
+  }
+
+  function appendAssistant(text, options) {
+    options = options || {};
+    var refs = addRow('assistant');
+    var textEl = refs.bubble.querySelector('.answer-text');
+    textEl.textContent = text || '';
+    renderMeta(refs.bubble, options);
+    scrollToBottom();
+    return refs;
+  }
+
+  function renderMeta(bubble, data) {
+    var tools = Array.isArray(data.tools) ? data.tools : [];
+    var sources = Array.isArray(data.sources) ? data.sources : [];
+    if (!tools.length && !sources.length) { return; }
+    var meta = node('div', 'meta-row');
+    tools.forEach(function (name) {
+      meta.appendChild(node('span', 'chip tool', '工具 · ' + name));
+    });
+    var seen = {};
+    sources.forEach(function (item) {
+      var source = item && item.source ? String(item.source) : '知识库';
+      var key = source + '|' + (item.title || '');
+      if (seen[key]) { return; }
+      seen[key] = true;
+      var chip = node('span', 'chip source', '来源 · ' + source);
+      if (item.title) { chip.title = String(item.title); }
+      meta.appendChild(chip);
+    });
+    bubble.appendChild(meta);
+  }
+
+  function appendError(text) {
+    var refs = addRow('assistant');
+    refs.bubble.classList.add('error-bubble');
+    var textEl = refs.bubble.querySelector('.answer-text');
+    textEl.textContent = '抱歉，出了点问题：' + text;
+    scrollToBottom();
+  }
+
+  function formatApprovalDetails(approval) {
+    var calls = approval && Array.isArray(approval.calls) ? approval.calls : [];
+    return calls.map(function (call) {
+      var args = call.arguments || {};
+      var parts = [];
+      if (args.order_id) { parts.push('订单号：' + args.order_id); }
+      if (args.reason) { parts.push('原因：' + args.reason); }
+      if (!parts.length) { parts.push(JSON.stringify(args)); }
+      return call.name + ' · ' + parts.join('，');
+    }).join('\n');
+  }
+
+  function buildApprovalCard(approval, onResolved) {
+    var card = node('div', 'approval-card');
+    var head = node('div', 'approval-head', '⚠ 需要主管审批');
+    var body = node('div', 'approval-body', formatApprovalDetails(approval));
+    var actions = node('div', 'approval-actions');
+    var approveBtn = node('button', 'btn-approve', '批准退款');
+    var rejectBtn = node('button', 'btn-reject', '拒绝');
+    var status = node('div', 'approval-status', '');
+    approveBtn.type = 'button';
+    rejectBtn.type = 'button';
+    actions.appendChild(approveBtn);
+    actions.appendChild(rejectBtn);
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(actions);
+    card.appendChild(status);
+
+    var calls = approval && Array.isArray(approval.calls) ? approval.calls : [];
+    function submit(decision) {
+      if (!calls.length || busy) { return; }
+      approveBtn.disabled = true;
+      rejectBtn.disabled = true;
+      status.className = 'approval-status working';
+      status.textContent = decision === 'approve' ? '正在批准并恢复执行…' : '正在拒绝并恢复对话…';
+      var callId = calls[0].id;
+      var reason = decision === 'reject' ? '主管拒绝了退款申请' : '';
+      fetch('/api/approvals/decide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          run_id: approval.run_id,
+          call_id: callId,
+          decision: decision,
+          reason: reason
+        })
+      }).then(function (res) {
+        return res.json().then(function (data) { return { ok: res.ok, data: data }; });
+      }).then(function (result) {
+        if (!result.ok) {
+          throw new Error(result.data && result.data.error ? result.data.error : '审批失败');
+        }
+        handledApprovals[approval.run_id + '|' + callId] = true;
+        status.className = 'approval-status ' + (decision === 'approve' ? 'ok' : 'no');
+        status.textContent = decision === 'approve' ? '已批准' : '已拒绝';
+        var data = result.data || {};
+        if (data.type === 'awaiting_approval' && data.approval) {
+          appendAssistant('还有一笔操作需要审批：', { tools: data.tools || [] });
+          showInlineApproval(data.approval);
+        } else {
+          appendAssistant(data.answer || '已处理。', {
+            tools: data.tools || [],
+            sources: data.sources || []
+          });
+        }
+        if (typeof onResolved === 'function') { onResolved(data); }
+        loadPending();
+      }).catch(function (err) {
+        approveBtn.disabled = false;
+        rejectBtn.disabled = false;
+        status.className = 'approval-status no';
+        status.textContent = '处理失败：' + err.message;
+      });
+    }
+
+    approveBtn.addEventListener('click', function () { submit('approve'); });
+    rejectBtn.addEventListener('click', function () { submit('reject'); });
+    return card;
+  }
+
+  function showInlineApproval(approval) {
+    var refs = addRow('assistant');
+    var textEl = refs.bubble.querySelector('.answer-text');
+    textEl.textContent = '这笔退款申请需要客服主管审批，批准后才会执行退款：';
+    refs.bubble.appendChild(buildApprovalCard(approval));
+    scrollToBottom();
+  }
+
+  function loadPending() {
+    fetch('/api/approvals')
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        pendingPanel.innerHTML = '';
+        var pending = data && Array.isArray(data.pending) ? data.pending : [];
+        pending.forEach(function (entry) {
+          var calls = Array.isArray(entry.calls) ? entry.calls : [];
+          var visible = calls.filter(function (call) {
+            return !handledApprovals[entry.run_id + '|' + call.id];
+          });
+          if (!visible.length) { return; }
+          var card = node('div', 'pending-card');
+          card.appendChild(node('div', 'pending-title', '待审批的退款申请（' + entry.run_id + '）'));
+          var approval = { run_id: entry.run_id, calls: visible };
+          card.appendChild(buildApprovalCard(approval, function () {
+            loadPending();
+          }));
+          pendingPanel.appendChild(card);
+        });
+      })
+      .catch(function () { /* 忽略：页面仍可聊天 */ });
+  }
+
+  function loadHealth() {
+    fetch('/api/health')
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        var badge = document.getElementById('mode-badge');
+        var sub = document.getElementById('brand-sub');
+        if (data.mode === 'live') {
+          badge.className = 'badge live';
+          badge.textContent = '已接入模型';
+        } else {
+          badge.className = 'badge demo';
+          badge.textContent = '离线演示模式';
+        }
+        sub.textContent = (data.provider || 'demo') + ' · ' + (data.model || '') + ' · 知识段落 ' + (data.knowledge_docs || 0);
+      })
+      .catch(function () {
+        document.getElementById('mode-badge').textContent = '服务不可用';
+      });
+  }
+
+  function setBusy(value) {
+    busy = value;
+    sendBtn.disabled = value;
+    inputEl.disabled = value;
+    if (!value) { inputEl.focus(); }
+  }
+
+  function parseSseBlock(raw, onEvent) {
+    var eventName = 'message';
+    var dataLines = [];
+    raw.split(/\r?\n/).forEach(function (line) {
+      if (line.indexOf(':') === 0 || line.trim() === '') { return; }
+      var idx = line.indexOf(':');
+      var field = idx === -1 ? line : line.slice(0, idx);
+      var value = idx === -1 ? '' : line.slice(idx + 1);
+      if (value.charAt(0) === ' ') { value = value.slice(1); }
+      if (field === 'event') { eventName = value; }
+      if (field === 'data') { dataLines.push(value); }
+    });
+    if (!dataLines.length) { return; }
+    var payloadText = dataLines.join('\n');
+    if (payloadText.trim() === '[DONE]') { return; }
+    try {
+      onEvent(eventName, JSON.parse(payloadText));
+    } catch (e) {
+      onEvent(eventName, { text: payloadText });
+    }
+  }
+
+  function sendMessage(text) {
+    var message = String(text || '').trim();
+    if (!message || busy) { return; }
+    appendUser(message);
+    inputEl.value = '';
+    autoResize();
+    setBusy(true);
+
+    var refs = addRow('assistant');
+    var textEl = refs.bubble.querySelector('.answer-text');
+    textEl.classList.add('streaming');
+    textEl.textContent = '';
+    var finalData = null;
+    var gotAnyText = false;
+
+    fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, message: message })
+    }).then(function (res) {
+      if (!res.ok || !res.body) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          throw new Error(data.error || '服务返回异常（HTTP ' + res.status + '）');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder('utf-8');
+      var buffer = '';
+
+      function pump() {
+        return reader.read().then(function (chunk) {
+          if (chunk.done) {
+            if (buffer.trim() !== '') {
+              parseSseBlock(buffer, handleEvent);
+            }
+            return;
+          }
+          buffer += decoder.decode(chunk.value, { stream: true });
+          var boundary;
+          while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+            var raw = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            parseSseBlock(raw, handleEvent);
+          }
+          return pump();
+        });
+      }
+
+      function handleEvent(eventName, data) {
+        data = data || {};
+        if (eventName === 'delta') {
+          if (data.text) {
+            gotAnyText = true;
+            textEl.textContent += data.text;
+            scrollToBottom();
+          }
+        } else if (eventName === 'done') {
+          finalData = data;
+          if (data.session_id) {
+            sessionId = data.session_id;
+            localStorage.setItem(STORAGE_KEY, sessionId);
+          }
+          if (data.answer && !gotAnyText) {
+            textEl.textContent = data.answer;
+          }
+          textEl.classList.remove('streaming');
+          renderMeta(refs.bubble, data);
+        } else if (eventName === 'approval_required') {
+          finalData = data;
+          if (data.session_id) {
+            sessionId = data.session_id;
+            localStorage.setItem(STORAGE_KEY, sessionId);
+          }
+          textEl.classList.remove('streaming');
+          textEl.textContent = '这笔退款申请需要客服主管审批，批准后才会执行退款：';
+          if (data.approval) {
+            refs.bubble.appendChild(buildApprovalCard(data.approval));
+          }
+          scrollToBottom();
+        } else if (eventName === 'error') {
+          textEl.classList.remove('streaming');
+          refs.bubble.classList.add('error-bubble');
+          textEl.textContent = '抱歉，出了点问题：' + (data.message || '未知错误');
+        }
+      }
+
+      return pump();
+    }).catch(function (err) {
+      textEl.classList.remove('streaming');
+      refs.bubble.classList.add('error-bubble');
+      textEl.textContent = '抱歉，出了点问题：' + err.message;
+    }).then(function () {
+      if (finalData && finalData.type !== 'awaiting_approval' && textEl.classList.contains('streaming')) {
+        textEl.classList.remove('streaming');
+      }
+      if (!textEl.textContent) {
+        if (finalData && finalData.answer) {
+          textEl.textContent = finalData.answer;
+        } else if (!refs.bubble.classList.contains('error-bubble')) {
+          textEl.textContent = '（没有收到回复，请重试）';
+        }
+      }
+      setBusy(false);
+      scrollToBottom();
+      loadPending();
+      loadHealth();
+    });
+  }
+
+  function autoResize() {
+    inputEl.style.height = 'auto';
+    inputEl.style.height = Math.min(inputEl.scrollHeight, 120) + 'px';
+  }
+
+  composerEl.addEventListener('submit', function (event) {
+    event.preventDefault();
+    sendMessage(inputEl.value);
+  });
+  inputEl.addEventListener('input', autoResize);
+  inputEl.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      sendMessage(inputEl.value);
+    }
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('.prompt-chip'), function (chip) {
+    chip.addEventListener('click', function () {
+      sendMessage(chip.textContent);
+    });
+  });
+  document.getElementById('new-session').addEventListener('click', function () {
+    if (busy) { return; }
+    sessionId = 'web-' + randomId();
+    localStorage.setItem(STORAGE_KEY, sessionId);
+    messagesEl.innerHTML = '';
+    welcomeEl.style.display = '';
+    handledApprovals = {};
+    loadPending();
+    inputEl.focus();
+  });
+
+  loadHealth();
+  loadPending();
+  inputEl.focus();
+})();
+</script>
+</body>
+</html>

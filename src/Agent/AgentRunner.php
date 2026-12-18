@@ -83,6 +83,10 @@ final class AgentRunner
      *                                        defer_approvals (bool, default false: pause before a
      *                                        turn's tool calls and return stopReason
      *                                        "awaiting_approval"; resumable runs only),
+     *                                        approval_required (callable(Tool, array): bool,
+     *                                        v2.16.0: with defer_approvals, only calls where this
+     *                                        returns true pause for human approval; other calls in
+     *                                        the same turn execute immediately),
      *                                        approval_timeout (?float seconds: pending approvals
      *                                        expire after this delay; expired runs fail closed),
      *                                        on_awaiting_approval (fn(string $runId, AgentResult $result): void),
@@ -282,6 +286,24 @@ final class AgentRunner
     }
 
     /**
+     * Streaming variant of runResumable() (v2.16.0).
+     *
+     * Combines checkpointed/deferred-approval runs with token streaming: each
+     * model turn goes through Relay::streamResponse() and $onDelta receives
+     * `fn(StreamDelta $delta, int $turn): void` while text is generated. Tool
+     * execution still happens between turns; with `'defer_approvals' => true`
+     * the run can pause with stopReason "awaiting_approval" just like
+     * runResumable() and is continued with resumeRun() / resumeRunStreamed().
+     *
+     * @param list<Message> $history ignored when the 'session' option is set
+     * @param callable|null $onDelta fn(StreamDelta $delta, int $turn): void
+     */
+    public function runResumableStreamed(string $runId, string $prompt, array $history = [], ?callable $onDelta = null): AgentResult
+    {
+        return $this->startResumable($runId, $prompt, $history, true, $onDelta);
+    }
+
+    /**
      * Continue a run previously started with runResumable().
      *
      * @param array<string, mixed> $approvals decisions keyed by tool call id
@@ -360,10 +382,23 @@ final class AgentRunner
                 if ($checkpoint->isAwaitingApproval()) {
                     // Expired approvals fail closed: ignore every supplied
                     // decision and reject all pending calls with a timeout reason.
-                    if ($checkpoint->isApprovalExpired($this->now())) {
+                    $expired = $checkpoint->isApprovalExpired($this->now());
+                    if ($expired) {
                         $approvals = [];
                         foreach ($checkpoint->pendingCalls as $call) {
                             $approvals[$call->id] = 'approval timed out';
+                        }
+                    } elseif ($defer && isset($this->options['approval_required'])) {
+                        // Selective deferred approvals: calls not requiring
+                        // human approval may still lack an output if the worker
+                        // crashed between persisting the pause and executing
+                        // them. Auto-approve those so resume never blocks on
+                        // them (approval-required calls still fail closed).
+                        foreach ($checkpoint->pendingCalls as $index => $call) {
+                            if (($checkpoint->pendingOutputs[$index] ?? null) === null
+                                && ! $this->requiresDeferredApproval($call)) {
+                                $approvals[$call->id] = true;
+                            }
                         }
                     }
                     $checkpoint->pendingDeadline = null;
@@ -513,13 +548,60 @@ final class AgentRunner
                 }
             }
 
-            if ($deferApprovals) {
+            $needsApproval = $deferApprovals ? $this->partitionDeferredApproval($response->toolCalls) : [];
+            $pauseForApproval = $deferApprovals && in_array(true, $needsApproval, true);
+
+            if ($pauseForApproval) {
+                // Persist the pause BEFORE executing any auto-approved calls in
+                // this turn: a crash from here on resumes through the approval
+                // path (auto calls are re-approved by the filter; calls that
+                // require human approval stay fail-closed).
                 $checkpoint->status = AgentRunCheckpoint::STATUS_AWAITING_APPROVAL;
                 $checkpoint->pendingCalls = array_values($response->toolCalls);
                 $checkpoint->pendingOutputs = array_fill(0, count($checkpoint->pendingCalls), null);
                 $checkpoint->pendingRepeated = $repeated;
                 $checkpoint->pendingDeadline = $approvalTimeout !== null ? $this->now() + $approvalTimeout : null;
                 $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
+
+                // Selective deferred approvals: execute the calls the filter
+                // did not flag right away so read-only tools (search / lookup)
+                // keep working while only sensitive calls wait for a human.
+                $autoCalls = [];
+                $autoIndexes = [];
+                foreach ($checkpoint->pendingCalls as $index => $call) {
+                    if (empty($needsApproval[$index])) {
+                        $autoCalls[] = $call;
+                        $autoIndexes[] = $index;
+                    }
+                }
+                if ($autoCalls !== []) {
+                    $autoResults = $this->executeApprovedCalls(
+                        $autoCalls,
+                        function (int $localIndex, string $rawOutput) use ($autoIndexes, $checkpoint, $checkpointStore, $runId, $lockToken): void {
+                            $this->recordPendingOutput(
+                                $checkpoint,
+                                $autoIndexes[$localIndex],
+                                $rawOutput,
+                                $checkpointStore,
+                                $runId,
+                                $lockToken
+                            );
+                        }
+                    );
+                    foreach ($autoResults as $localIndex => $rawOutput) {
+                        $originalIndex = $autoIndexes[$localIndex];
+                        if ($checkpoint->pendingOutputs[$originalIndex] === null) {
+                            $this->recordPendingOutput($checkpoint, $originalIndex, $rawOutput, $checkpointStore, $runId, $lockToken);
+                        }
+                    }
+                }
+
+                $awaitingCalls = [];
+                foreach ($checkpoint->pendingCalls as $index => $call) {
+                    if ($checkpoint->pendingOutputs[$index] === null) {
+                        $awaitingCalls[] = $call;
+                    }
+                }
 
                 $result = new AgentResult(
                     '',
@@ -529,7 +611,7 @@ final class AgentRunner
                     $checkpoint->results,
                     'awaiting_approval',
                     $checkpoint->usage,
-                    $checkpoint->pendingCalls
+                    $awaitingCalls
                 );
 
                 if (isset($this->options['on_awaiting_approval']) && is_callable($this->options['on_awaiting_approval'])) {
@@ -553,7 +635,7 @@ final class AgentRunner
             $checkpoint->pendingDeadline = null;
             $this->persistCheckpoint($checkpointStore, $runId, $checkpoint, $lockToken);
 
-            $this->runPendingToolCalls($checkpoint, null, true, $checkpointStore, $runId, $lockToken);
+            $this->runPendingToolCalls($checkpoint, null, ! $deferApprovals, $checkpointStore, $runId, $lockToken);
 
             // Feed results back in the ORIGINAL call order, regardless of the
             // order in which parallel handlers completed, so tool_result ids
@@ -940,6 +1022,46 @@ final class AgentRunner
 
         // Unknown tool: give the hook a minimal definition so it can still decide.
         return new Tool($name, '', ['type' => 'object']);
+    }
+
+    /**
+     * Evaluate the optional `approval_required` filter for every call of a
+     * deferred turn. True means "pause for human approval"; false means the
+     * call executes right away. Without a filter every call pauses (legacy
+     * defer_approvals behaviour). A throwing filter fails closed (true).
+     *
+     * @param list<ToolCall> $calls
+     * @return list<bool> aligned with $calls
+     */
+    private function partitionDeferredApproval(array $calls): array
+    {
+        $filter = $this->options['approval_required'] ?? null;
+        if (! is_callable($filter)) {
+            return array_fill(0, count($calls), true);
+        }
+        $flags = [];
+        foreach ($calls as $call) {
+            $flags[] = $this->requiresDeferredApproval($call);
+        }
+
+        return $flags;
+    }
+
+    private function requiresDeferredApproval(ToolCall $call): bool
+    {
+        $filter = $this->options['approval_required'] ?? null;
+        if (! is_callable($filter)) {
+            return true;
+        }
+        try {
+            $tool = $this->toolDefinition($call->name);
+
+            return (bool) $filter($tool, $call->argumentsArray());
+        } catch (\Throwable $e) {
+            $this->logApprovalError($call->name, $e);
+
+            return true; // fail closed: a broken filter must not auto-approve
+        }
     }
 
     private function logApprovalError(string $toolName, \Throwable $e): void

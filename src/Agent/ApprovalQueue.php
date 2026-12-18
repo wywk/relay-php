@@ -86,13 +86,26 @@ final class ApprovalQueue
                 $decisionsCache[$runId] = $this->decisions($runId);
             }
 
+            // Selective deferred approvals: calls already executed in the same
+            // turn (auto-approved by the approval_required filter) have an
+            // output slot filled and must not be shown as pending approvals.
+            $pendingCalls = $entry['pending_calls'];
+            if ($checkpoint !== null && $checkpoint->pendingOutputs !== []) {
+                $pendingCalls = [];
+                foreach ($checkpoint->pendingCalls as $index => $call) {
+                    if (($checkpoint->pendingOutputs[$index] ?? null) === null) {
+                        $pendingCalls[] = $call;
+                    }
+                }
+            }
+
             $out[] = [
                 'run_id' => $runId,
                 'since' => $entry['since'],
                 'deadline' => $deadline,
                 'expired' => $expired,
                 'completed_turns' => $entry['completed_turns'],
-                'pending_calls' => $entry['pending_calls'],
+                'pending_calls' => $pendingCalls,
                 'decisions' => $decisionsCache[$runId],
             ];
         }

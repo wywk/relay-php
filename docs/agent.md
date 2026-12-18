@@ -145,6 +145,7 @@ echo $result->answer;              // 与非流式完全相同
 | `max_result_chars` | `0` | 工具结果回填前的字符预算；`0` 不裁剪。超出时结构化结果按字段截断并标记 |
 | `result_compressor` | — | `fn(string $toolName, string $output): string`，自定义压缩，优先于 `max_result_chars` |
 | `on_approval` | — | `fn(Tool $tool, array $args): bool\|string\|null`，执行前审批；返回 `false` 或非空字符串则拒绝（见下节） |
+| `approval_required` | — | `fn(Tool $tool, array $args): bool`（v2.16.0），配合 `defer_approvals` 只让返回 true 的工具暂停审批，其余同轮直接执行；过滤器抛错按需要审批处理 |
 | `on_approval_error` | — | `fn(string $toolName, \Throwable $e)`，审批钩子抛异常时回调（默认安全拒绝） |
 
 `AgentResult` 字段：

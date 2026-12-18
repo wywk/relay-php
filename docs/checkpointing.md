@@ -31,6 +31,7 @@ $result = $agent->runResumable('run:user-42:1', '帮我整理这份数据的结�
 
 // 若中途 provider 抛异常 / worker 崩溃，checkpoint 仍停在上一轮完成处：
 $result = $agent->resumeRun('run:user-42:1');     // 从断点继续，不重跑已完成轮次
+// 流式：$agent->runResumableStreamed('run:user-42:1', '问题', [], $onDelta);（v2.16.0）
 // 流式恢复：$agent->resumeRunStreamed('run:user-42:1', [], $onDelta);
 ```
 
@@ -74,7 +75,20 @@ if ($paused->awaitingApproval()) {               // stopReason === 'awaiting_app
 - 被批准的工具在 `resumeRun` 时执行（仍走串行/并行、`max_result_chars` / `result_compressor`），结果按原始顺序回填；被拒绝的输出是 `{"error":"Tool \"x\" was rejected by the approval policy[: 原因]."}`，模型可据此改口或收尾。
 - **`max_turns` 与循环检测跨暂停累计**：暂停的那一轮计入 `turns`；恢复后剩余轮数不足则 `max_turns` 停止；重复签名计数在暂停前已计入，恢复时若已触发重复阈值，执行完本轮工具后以 `stopReason = 'loop'` 结束。
 - **审批恢复中途崩溃**：`resumeRun($runId, $approvals)` 执行获批工具时同样按工具落进度——第一个工具产出后检查点即转为 `running`、待审批索引移除该 run，之后若崩溃，再次 `resumeRun()`（无需再传 `$approvals`）只补跑剩余未产出结果的工具，已获批的已完成工具不重复执行。若恢复后在**第一个**工具产出前就失败/崩溃，检查点仍是 `awaiting_approval`，需重新提交审批决策（这避免在未落盘任何结果前丢失拒绝决策）。
-- `defer_approvals` 只对 `runResumable()` / `resumeRun()` 生效；普通 `run()` 设置该选项会抛 `RelayException`（普通路径无法恢复）。审批钩子 `on_approval`（同步）与延迟审批相互独立，延迟模式下不再调用同步钩子。
+- `defer_approvals` 只对 `runResumable()` / `runResumableStreamed()` / `resumeRun()` / `resumeRunStreamed()` 生效；普通 `run()` / `runStreamed()` 设置该选项会抛 `RelayException`（普通路径无法恢复）。审批钩子 `on_approval`（同步）与延迟审批相互独立，延迟模式下不再调用同步钩子。
+- **选择性延迟审批（v2.16.0）**：默认（不传过滤器）`defer_approvals` 会暂停一轮里的所有工具；配 `'approval_required' => callable(Tool $tool, array $args): bool` 后，**只有返回 true 的调用暂停等人工审批**，同一轮里返回 false 的只读工具（如知识库检索、订单查询）立即执行。
+  ```php
+  $agent = $ai->agent([
+      'checkpoints'      => $store,
+      'defer_approvals'  => true,
+      'approval_required' => fn(Tool $tool, array $args): bool => $tool->name === 'refund_order',
+  ]);
+  ```
+  - 暂停时 `AgentResult::$pendingToolCalls` 与 `ApprovalQueue::pending()` 只列出真正待审批的调用（已自动执行的调用输出已写入检查点 `pendingOutputs`，不再出现）。
+  - 恢复后仍按模型原始调用顺序回填全部工具结果（自动执行 + 审批结果）；自动执行的工具不会重复执行。
+  - 过滤器抛异常按**安全拒绝**处理（该调用视为需要审批），并触发 `on_approval_error`；损坏的过滤器不会静默放行。
+  - 若一轮里所有工具都不需要审批，则不暂停、直接走正常执行并继续下一轮。
+- **流式 + 延迟审批**：`runResumableStreamed($runId, $prompt, $history = [], $onDelta = null)`（v2.16.0）与 `runResumable()` 行为一致，只是每轮模型文本通过 `Relay::streamResponse()` 实时回调 `$onDelta(fn(StreamDelta $delta, int $turn): void)`；遇需审批工具时照常暂停返回 `awaiting_approval`，审批后用 `resumeRunStreamed()` 边生成边推送。适合 SSE 接口（参见 [AI 客服端到端教程](./tutorial-ai-service.md)）。
 - 离线示例：[`examples/approval-flow.php`](../examples/approval-flow.php)。
 
 ## 4. 子 Agent 作为工具
