@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Relay\Mcp;
 
+use Relay\Async\Promise;
+use Relay\Async\PromiseInterface;
+
 /**
  * Synchronous MCP (Model Context Protocol) client over JSON-RPC 2.0.
  *
@@ -18,6 +21,14 @@ namespace Relay\Mcp;
  *    ping answered automatically; unsupported methods reply -32601)
  *  - notifications buffered + onNotification handlers; pollNotifications()
  *    drains queues and, with HttpTransport, polls the GET SSE stream
+ *  - concurrency (v2.14.0): when the transport implements AsyncMcpTransport
+ *    (HttpTransport does), callToolAsync() / callTools() / callToolsSettled()
+ *    issue requests in parallel through Transport::sendAsync() (curl_multi)
+ *    and McpToolBridge handlers return promises so AgentRunner's parallel tool
+ *    turns overlap on the wire; other transports fall back to sequential calls
+ *  - OAuth: pass an OAuthClient (Relay\Mcp\OAuth\OAuthClient) via the `oauth`
+ *    option to McpClient::http(); HttpTransport then injects bearer tokens and
+ *    refreshes + replays once on HTTP 401
  *
  * Typical use:
  *
@@ -143,8 +154,10 @@ final class McpClient
      *
      * Options: endpoint headers (array<string,string>, e.g. Authorization:
      * Bearer ...), timeout (seconds), protocol_version, transport
-     * (?Relay\Http\Transport to override the default CurlTransport), plus the
-     * regular client options (client_name, client_version, include_icons).
+     * (?Relay\Http\Transport to override the default CurlTransport), oauth /
+     * token_provider (OAuthClient or TokenProvider for dynamic bearer tokens
+     * with HTTP 401 refresh-and-retry), plus the regular client options
+     * (client_name, client_version, include_icons).
      *
      * @param array<string, mixed> $options
      */
@@ -163,6 +176,7 @@ final class McpClient
             'timeout' => $timeout,
             'protocol_version' => $protocolVersion,
             'transport' => $options['transport'] ?? null,
+            'token_provider' => $options['token_provider'] ?? $options['oauth'] ?? null,
         ]);
 
         return new self($transport, $options);
@@ -318,6 +332,223 @@ final class McpClient
         }
 
         return McpToolResult::fromArray($result);
+    }
+
+    /**
+     * True when the underlying transport can issue requests concurrently
+     * (implements AsyncMcpTransport — HttpTransport does). Without it the
+     * async helpers still work, sequentially.
+     */
+    public function supportsConcurrency(): bool
+    {
+        return $this->transport instanceof AsyncMcpTransport;
+    }
+
+    /**
+     * Invoke one tool without blocking (v2.14.0). Returns a promise resolving
+     * to McpToolResult, or rejecting with McpException.
+     *
+     * With an async transport (HttpTransport) the request is started via
+     * Transport::sendAsync() and settles when waited on — starting several
+     * before calling wait() runs them in parallel. Other transports and calls
+     * passing `on_progress` fall back to the synchronous path wrapped in an
+     * already-settled promise. Progress notifications are not streamed in
+     * async mode; use callTool() when per-token progress callbacks matter.
+     *
+     * Options: timeout (float, per-call seconds); on_progress forces the
+     * synchronous path.
+     *
+     * @param array<string, mixed> $arguments
+     * @param array<string, mixed> $options
+     */
+    public function callToolAsync(string $name, array $arguments = [], array $options = []): PromiseInterface
+    {
+        if (trim($name) === '') {
+            return Promise::error(new McpException('MCP tool name must not be empty.'));
+        }
+
+        $hasProgress = isset($options['on_progress']) && is_callable($options['on_progress']);
+        if (! $this->transport instanceof AsyncMcpTransport || $hasProgress) {
+            try {
+                return Promise::value($this->callTool($name, $arguments, $options));
+            } catch (\Throwable $e) {
+                return Promise::error($this->asMcpException($e));
+            }
+        }
+
+        $timeout = isset($options['timeout']) && is_numeric($options['timeout'])
+            ? max(0.01, (float) $options['timeout'])
+            : null;
+
+        try {
+            $this->assertOpen();
+            if (! $this->initialized) {
+                $this->initialize();
+            }
+            $id = ++$this->nextId;
+            $payload = [
+                'jsonrpc' => '2.0',
+                'id' => $id,
+                'method' => 'tools/call',
+                'params' => [
+                    'name' => $name,
+                    'arguments' => $arguments === [] ? new \stdClass() : $arguments,
+                ],
+            ];
+            /** @var AsyncMcpTransport $transport */
+            $transport = $this->transport;
+            $promise = $transport->sendRequestAsync($payload, $timeout);
+        } catch (\Throwable $e) {
+            return Promise::error($this->asMcpException($e));
+        }
+
+        $client = $this;
+
+        return $promise->then(
+            static function ($messages) use ($client, $name, $id): McpToolResult {
+                if (! is_array($messages)) {
+                    throw new McpException('MCP async request returned an invalid response.');
+                }
+                $state = $client->settleToolMessages($name, $id, $messages);
+                if ($state['state'] === 'rejected') {
+                    throw $state['error'];
+                }
+
+                return $state['result'];
+            },
+            static function (\Throwable $reason) use ($client, $timeout): McpToolResult {
+                throw $client->mapAsyncError($reason, 'tools/call', $timeout);
+            }
+        );
+    }
+
+    /**
+     * Invoke several tools concurrently and return their results aligned with
+     * the input order (list<McpToolResult>). Throws the first failure in input
+     * order after every call has settled; use callToolsSettled() to receive
+     * per-call errors instead.
+     *
+     * Each call is an array: ['name' => string, 'arguments' => array,
+     * 'timeout' => ?float]. Requests run in parallel when the transport is
+     * async (HttpTransport via curl_multi); otherwise they run sequentially
+     * with identical results.
+     *
+     * @param list<array{name: string, arguments?: array<string, mixed>, timeout?: float}> $calls
+     * @return list<McpToolResult>
+     */
+    public function callTools(array $calls): array
+    {
+        $settled = $this->callToolsSettled($calls);
+        $results = [];
+        foreach ($settled as $index => $state) {
+            if ($state['state'] === 'rejected') {
+                throw $state['error'];
+            }
+            $results[$index] = $state['result'];
+        }
+
+        return $results;
+    }
+
+    /**
+     * Concurrent tool calls with per-call outcomes (never throws for a failed
+     * call; input validation errors still throw before anything is sent).
+     *
+     * Returns a list aligned with $calls: either
+     * ['state' => 'fulfilled', 'result' => McpToolResult] or
+     * ['state' => 'rejected', 'error' => McpException].
+     *
+     * @param list<array{name: string, arguments?: array<string, mixed>, timeout?: float}> $calls
+     * @return list<array{state: string, result?: McpToolResult, error?: McpException}>
+     */
+    public function callToolsSettled(array $calls): array
+    {
+        $specs = $this->normalizeToolCalls($calls);
+        if ($specs === []) {
+            return [];
+        }
+
+        $this->assertOpen();
+        if (! $this->initialized) {
+            $this->initialize();
+        }
+
+        $requests = [];
+        foreach ($specs as $spec) {
+            $id = ++$this->nextId;
+            $requests[] = [
+                'name' => $spec['name'],
+                'arguments' => $spec['arguments'],
+                'timeout' => $spec['timeout'],
+                'id' => $id,
+                'payload' => [
+                    'jsonrpc' => '2.0',
+                    'id' => $id,
+                    'method' => 'tools/call',
+                    'params' => [
+                        'name' => $spec['name'],
+                        'arguments' => $spec['arguments'] === [] ? new \stdClass() : $spec['arguments'],
+                    ],
+                ],
+            ];
+        }
+
+        $settled = [];
+
+        if ($this->transport instanceof AsyncMcpTransport) {
+            /** @var AsyncMcpTransport $transport */
+            $transport = $this->transport;
+            $promises = [];
+            foreach ($requests as $index => $request) {
+                $promises[$index] = $transport->sendRequestAsync($request['payload'], $request['timeout']);
+            }
+            $states = Promise::allSettled($promises)->wait();
+
+            foreach ($requests as $index => $request) {
+                $state = $states[$index] ?? null;
+                if (! is_array($state)) {
+                    $settled[$index] = [
+                        'state' => 'rejected',
+                        'error' => new McpException('MCP concurrent request produced no result.'),
+                    ];
+                    continue;
+                }
+                if ($state['state'] === 'rejected') {
+                    $reason = $state['reason'] instanceof \Throwable
+                        ? $state['reason']
+                        : new McpException('MCP request failed.');
+                    $settled[$index] = [
+                        'state' => 'rejected',
+                        'error' => $this->mapAsyncError($reason, 'tools/call', $request['timeout']),
+                    ];
+                    continue;
+                }
+                try {
+                    if (! is_array($state['value'])) {
+                        throw new McpException('MCP async request returned an invalid response.');
+                    }
+                    $settled[$index] = $this->settleToolMessages($request['name'], $request['id'], $state['value']);
+                } catch (\Throwable $e) {
+                    $settled[$index] = ['state' => 'rejected', 'error' => $this->asMcpException($e)];
+                }
+            }
+
+            return $settled;
+        }
+
+        foreach ($requests as $index => $request) {
+            try {
+                $options = $request['timeout'] !== null ? ['timeout' => $request['timeout']] : [];
+                $settled[$index] = [
+                    'state' => 'fulfilled',
+                    'result' => $this->callTool($request['name'], $request['arguments'], $options),
+                ];
+            } catch (\Throwable $e) {
+                $settled[$index] = ['state' => 'rejected', 'error' => $this->asMcpException($e)];
+            }
+        }
+
+        return $settled;
     }
 
     /**
@@ -709,21 +940,7 @@ final class McpClient
                 }
 
                 if (isset($message['error']) && is_array($message['error'])) {
-                    $error = $message['error'];
-                    $code = isset($error['code']) && is_numeric($error['code']) ? (int) $error['code'] : null;
-                    $text = isset($error['message']) && is_string($error['message']) ? $error['message'] : 'unknown error';
-                    $data = $error['data'] ?? null;
-
-                    throw new McpException(
-                        sprintf(
-                            'MCP request "%s" failed%s: %s',
-                            $method,
-                            $code === null ? '' : ' ('.$code.')',
-                            $text
-                        ),
-                        $code,
-                        $data
-                    );
+                    throw $this->rpcError($method, $message['error']);
                 }
 
                 $result = $message['result'] ?? null;
@@ -784,6 +1001,158 @@ final class McpClient
         }
 
         $this->transport->send($reply);
+    }
+
+    /**
+     * Validate callTools() input before any request is sent.
+     *
+     * @param array<int|string, mixed> $calls
+     * @return list<array{name: string, arguments: array<string, mixed>, timeout: ?float}>
+     */
+    private function normalizeToolCalls(array $calls): array
+    {
+        $specs = [];
+        foreach (array_values($calls) as $call) {
+            if (! is_array($call)) {
+                throw new McpException('callTools() expects each call to be an array with a "name".');
+            }
+            $name = $call['name'] ?? null;
+            if (! is_string($name) || trim($name) === '') {
+                throw new McpException('MCP tool name must not be empty.');
+            }
+            $arguments = $call['arguments'] ?? [];
+            if (! is_array($arguments)) {
+                throw new McpException('MCP tool arguments must be an array.');
+            }
+            $timeout = isset($call['timeout']) && is_numeric($call['timeout'])
+                ? max(0.01, (float) $call['timeout'])
+                : null;
+            $specs[] = ['name' => $name, 'arguments' => $arguments, 'timeout' => $timeout];
+        }
+
+        return $specs;
+    }
+
+    /**
+     * Match a response message for $id from one async response's messages and
+     * turn it into a settled tool-call state. Interleaved notifications are
+     * recorded and server-initiated requests are answered along the way.
+     *
+     * @param list<array<string, mixed>> $messages
+     * @return array{state: string, result?: McpToolResult, error?: McpException}
+     */
+    private function settleToolMessages(string $name, int $id, array $messages): array
+    {
+        $response = null;
+        foreach ($messages as $message) {
+            if (! is_array($message)) {
+                continue;
+            }
+            if (! array_key_exists('id', $message) || $message['id'] === null) {
+                $this->recordNotification($message);
+                continue;
+            }
+            if (isset($message['method']) && is_string($message['method'])) {
+                $this->handleServerRequest($message);
+                continue;
+            }
+            if ((string) $message['id'] === (string) $id) {
+                $response = $message;
+            }
+        }
+
+        if ($response === null) {
+            return [
+                'state' => 'rejected',
+                'error' => new McpException(
+                    sprintf('MCP request "tools/call" received no response for id %d (tool "%s").', $id, $name)
+                ),
+            ];
+        }
+        if (isset($response['error']) && is_array($response['error'])) {
+            return ['state' => 'rejected', 'error' => $this->rpcError('tools/call', $response['error'])];
+        }
+
+        $result = $response['result'] ?? [];
+
+        return [
+            'state' => 'fulfilled',
+            'result' => McpToolResult::fromArray(is_array($result) ? $result : []),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $error JSON-RPC error object
+     */
+    private function rpcError(string $method, array $error): McpException
+    {
+        $code = isset($error['code']) && is_numeric($error['code']) ? (int) $error['code'] : null;
+        $text = isset($error['message']) && is_string($error['message']) ? $error['message'] : 'unknown error';
+        $data = $error['data'] ?? null;
+
+        return new McpException(
+            sprintf(
+                'MCP request "%s" failed%s: %s',
+                $method,
+                $code === null ? '' : ' ('.$code.')',
+                $text
+            ),
+            $code,
+            $data
+        );
+    }
+
+    private function asMcpException(\Throwable $e): McpException
+    {
+        if ($e instanceof McpException) {
+            return $e;
+        }
+        if ($e instanceof \Relay\Http\TransportException) {
+            return $this->mapAsyncError($e, 'tools/call', null);
+        }
+
+        return new McpException($e->getMessage(), null, null, $e);
+    }
+
+    private function mapAsyncError(\Throwable $reason, string $method, ?float $timeout): McpException
+    {
+        if ($reason instanceof McpException) {
+            return $reason;
+        }
+        $effectiveTimeout = $timeout !== null && $timeout > 0 ? $timeout : $this->timeout;
+        if ($reason instanceof \Relay\Http\TransportException) {
+            $status = $reason->status();
+            $timedOut = $status === null
+                && ((int) $reason->getCode() === 28 || stripos($reason->getMessage(), 'timed out') !== false);
+            if ($timedOut) {
+                return new McpException(
+                    sprintf('MCP request "%s" timed out after %.1fs.', $method, $effectiveTimeout),
+                    null,
+                    null,
+                    $reason
+                );
+            }
+            $body = $reason->responseBody();
+
+            return new McpException(
+                sprintf(
+                    '[%s] MCP HTTP request failed%s%s',
+                    $method,
+                    $status !== null ? ' (HTTP '.$status.')' : '',
+                    $body !== '' ? ': '.trim(preg_replace('/\s+/', ' ', $body) ?? $body) : ': '.$reason->getMessage()
+                ),
+                $status,
+                null,
+                $reason
+            );
+        }
+
+        return new McpException(
+            sprintf('MCP request "%s" failed: %s', $method, $reason->getMessage()),
+            null,
+            null,
+            $reason
+        );
     }
 
     private function timeoutException(string $method, int $id, float $timeout): McpException

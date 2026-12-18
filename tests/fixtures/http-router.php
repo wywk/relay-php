@@ -110,6 +110,131 @@ if ($path === '/v1/chat/completions') {
     return;
 }
 
+if ($path === '/mcp-plain' || $path === '/mcp-auth') {
+    header('Content-Type: application/json');
+    $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if ($authHeader === '' && function_exists('getallheaders')) {
+        foreach (getallheaders() as $name => $value) {
+            if (strcasecmp((string) $name, 'Authorization') === 0) {
+                $authHeader = (string) $value;
+                break;
+            }
+        }
+    }
+    if ($path === '/mcp-auth' && $authHeader !== 'Bearer at-2') {
+        http_response_code(401);
+        header('WWW-Authenticate: Bearer error="invalid_token"');
+        echo json_encode(['error' => 'invalid_token']);
+
+        return;
+    }
+
+    $request = json_decode((string) file_get_contents('php://input'), true);
+    if (! is_array($request)) {
+        http_response_code(400);
+        echo json_encode(['error' => 'bad json']);
+
+        return;
+    }
+    $method = $request['method'] ?? '';
+    $id = $request['id'] ?? null;
+    if ($id === null) {
+        http_response_code(202);
+        header('Mcp-Session-Id: sess-oauth');
+
+        return;
+    }
+
+    if ($method === 'initialize') {
+        header('Mcp-Session-Id: sess-oauth');
+        $result = [
+            'protocolVersion' => '2025-06-18',
+            'capabilities' => ['tools' => new stdClass()],
+            'serverInfo' => ['name' => 'relay-fixture', 'version' => '1.0'],
+        ];
+    } elseif ($method === 'tools/list') {
+        $result = ['tools' => [[
+            'name' => 'echo',
+            'description' => 'Echo text',
+            'inputSchema' => ['type' => 'object', 'properties' => ['text' => ['type' => 'string']]],
+        ]]];
+    } elseif ($method === 'tools/call') {
+        $arguments = $request['params']['arguments'] ?? [];
+        $delay = isset($arguments['delay_ms']) ? (int) $arguments['delay_ms'] : 0;
+        if ($delay > 0) {
+            usleep($delay * 1000);
+        }
+        $name = $request['params']['name'] ?? '';
+        if ($name === 'fail') {
+            $result = ['content' => [['type' => 'text', 'text' => 'boom']], 'isError' => true];
+        } else {
+            $text = isset($arguments['text'])
+                ? (string) $arguments['text']
+                : (isset($arguments['value']) ? (string) $arguments['value'] : '');
+            $result = ['content' => [['type' => 'text', 'text' => $text]]];
+        }
+    } else {
+        echo json_encode(['jsonrpc' => '2.0', 'id' => $id, 'error' => ['code' => -32601, 'message' => 'Method not found']]);
+
+        return;
+    }
+
+    echo json_encode(['jsonrpc' => '2.0', 'id' => $id, 'result' => $result]);
+
+    return;
+}
+
+if ($path === '/.well-known/oauth-protected-resource' || strpos($path, '/.well-known/oauth-protected-resource/') === 0) {
+    header('Content-Type: application/json');
+    $host = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
+    echo json_encode([
+        'resource' => 'http://'.$host.'/mcp-auth',
+        'authorization_servers' => ['http://'.$host.'/auth'],
+        'bearer_methods_supported' => ['header'],
+    ]);
+
+    return;
+}
+
+if ($path === '/.well-known/oauth-authorization-server' || strpos($path, '/.well-known/oauth-authorization-server/') === 0) {
+    header('Content-Type: application/json');
+    $host = $_SERVER['HTTP_HOST'] ?? '127.0.0.1';
+    echo json_encode([
+        'issuer' => 'http://'.$host.'/auth',
+        'authorization_endpoint' => 'http://'.$host.'/auth/authorize',
+        'token_endpoint' => 'http://'.$host.'/auth/token',
+        'registration_endpoint' => 'http://'.$host.'/auth/register',
+        'response_types_supported' => ['code'],
+        'grant_types_supported' => ['authorization_code', 'refresh_token', 'client_credentials'],
+        'code_challenge_methods_supported' => ['S256'],
+        'token_endpoint_auth_methods_supported' => ['client_secret_basic', 'client_secret_post', 'none'],
+    ]);
+
+    return;
+}
+
+if ($path === '/auth/token') {
+    header('Content-Type: application/json');
+    $form = [];
+    parse_str((string) file_get_contents('php://input'), $form);
+    $grant = $form['grant_type'] ?? '';
+    if ($grant === 'refresh_token' && ($form['refresh_token'] ?? '') === 'rt-1') {
+        echo json_encode([
+            'access_token' => 'at-2',
+            'token_type' => 'Bearer',
+            'expires_in' => 3600,
+            'refresh_token' => 'rt-2',
+            'scope' => 'mcp:tools',
+        ]);
+
+        return;
+    }
+    http_response_code(400);
+    echo json_encode(['error' => 'invalid_grant', 'error_description' => 'unknown grant or refresh token']);
+
+    return;
+}
+
 header('Content-Type: application/json');
 echo json_encode([
     'method' => $_SERVER['REQUEST_METHOD'] ?? 'GET',

@@ -27,16 +27,19 @@ use Relay\Exceptions\RelayException;
  *    registry / AgentRunner already turns handler exceptions into an error
  *    payload fed back to the model, so a failing MCP tool does not abort the
  *    loop. Successful results are flattened with McpToolResult::text().
- *  - Calls are synchronous: one tools/call at a time over the shared client.
- *    Tools execute in the order the model asked for them (parallel execution
- *    of a turn's tools still happens at the loop level, but a single client
- *    serialises its stdio requests — see docs/mcp.md).
+ *  - Handlers return promises when the client's transport supports concurrent
+ *    requests (HttpTransport) and `'parallel' => true` (the default), so
+ *    AgentRunner's parallel tool turns dispatch several tools/call requests at
+ *    once over curl_multi. Without an async transport — or with
+ *    `'parallel' => false` — calls run sequentially over the shared client.
  */
 final class McpToolBridge
 {
     private McpClient $client;
 
     private string $prefix;
+
+    private bool $parallel;
 
     /** @var array<string, bool> */
     private array $only = [];
@@ -52,12 +55,15 @@ final class McpToolBridge
 
     /**
      * @param array<string, mixed> $options prefix (string), only (list<string>),
-     *        exclude (list<string>)
+     *        exclude (list<string>), parallel (bool, default true: handlers
+     *        return promises for concurrent transports so parallel tool turns
+     *        truly overlap)
      */
     public function __construct(McpClient $client, array $options = [])
     {
         $this->client = $client;
         $this->prefix = isset($options['prefix']) && is_string($options['prefix']) ? $options['prefix'] : '';
+        $this->parallel = ! array_key_exists('parallel', $options) || (bool) $options['parallel'];
 
         foreach (['only', 'exclude'] as $key) {
             if (! isset($options[$key]) || ! is_array($options[$key])) {
@@ -242,6 +248,20 @@ final class McpToolBridge
     private function handlerFor(string $originalName): callable
     {
         $client = $this->client;
+
+        if ($this->parallel && $client->supportsConcurrency()) {
+            return static function (array $arguments) use ($client, $originalName) {
+                return $client->callToolAsync($originalName, $arguments)->then(
+                    static function (McpToolResult $result) use ($originalName): string {
+                        if ($result->isError) {
+                            throw new McpToolException($originalName, $result);
+                        }
+
+                        return $result->text();
+                    }
+                );
+            };
+        }
 
         return static function (array $arguments) use ($client, $originalName): string {
             $result = $client->callTool($originalName, $arguments);
