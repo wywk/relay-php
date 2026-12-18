@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.15.1] - 2026-12-18
+
+### Docs & Examples — 客服机器人端到端教程补全（人工审批 + 评测回归）
+
+- **教程扩展** `docs/tutorial.md`（第 0~10 步，11 个阶段）：在原有 RAG / 混合检索 / Rerank / 缓存 / 工具 Agent / Vision / 流式 / 生产降级之后新增两节——
+  - **第 9 步：人工审批（延迟审批与恢复）**：对比同步 `on_approval` 钩子与 `defer_approvals => true` + `CheckpointStore` + `ApprovalQueue` 的生产做法；`runResumable()` 暂停返回 `stopReason = awaiting_approval` / `pendingToolCalls`，`queue->approve()/reject()` 决策后 `queue->resume()` 恢复，工具仅在批准后执行；解释审批超时 fail-closed、拒绝结果回填模型、工具级检查点幂等与运行租约，以及 Web 请求 / 审批接口 / 后台 worker（`resumeAll` / `expireOverdue`）的拆分。
+  - **第 10 步：评测回归**：用 `EvalSuite` 固定 `text` / `rag` / `agent` 用例（`contains` / `notContains` / `sourcesContain` / `toolsUsed` / `toolsNotUsed`），`tools/eval.php` 保存基线 JSON、`--baseline` 对比、`--markdown` 报告与退出码 `0/1/2/3` CI 门禁；展示回归报告中的用例级与断言级退化明细，以及 `EvalReport::compare()` 的 PHP API。
+- **可运行示例**：
+  - `examples/tutorial-support-bot.php` 从 9 个阶段扩展到 11 个阶段：新增第 9 步退款工具延迟审批全流程（脚本化模型请求 `refund_order` → 暂停未执行 → `ApprovalQueue` 批准 → 恢复执行并收尾）与第 10 步内嵌评测基线对比（正常 3/3 → 模拟回归 2/3，打印 delta 与退化断言）；新增 `toolCallResponse()` 辅助函数；离线、零 API key。
+  - 新增 `examples/support-bot-eval.php`：可直接交给 `tools/eval.php` 的客服机器人评测套件（脚本化 Provider 覆盖 `faq-refund` text、`rag-return-policy` rag、`agent-order-lookup` agent 三个用例；`SUPPORT_BOT_MODE=bad` 模拟换模型导致退款 FAQ 回归，退出码 3；`$GLOBALS['supportBotEvalMode']` 也可供教程内联复用）。
+- **README**：中英 README 教程索引与示例表更新（11 阶段说明 + `support-bot-eval.php` 行）。
+- 本次仅文档 / 示例改动，无 `src/` 变更；双版本全量 **804 tests / 3947 assertions** 保持通过（1 个既有 Redis 跳过），`check:docs` 369 相对链接 / 45 markdown 零失效，两个示例 PHP 7.4 + 8.2 实跑输出一致，`tools/eval.php` 基线 / 对比 / 回归退出码 0 / 0 / 3 验证通过。
+
 ## [2.15.0] - 2026-12-18
 
 ### Added — MCP Server 端（stdio + Streamable HTTP）+ OpenAPI 3 → Tools 生成器

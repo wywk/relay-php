@@ -6,13 +6,14 @@
 
 ## 你会造出什么
 
-一个客服助手，能回答三类问题：
+一个客服助手，能处理四类问题：
 
 1. **政策咨询**（"七天无理由怎么退？"）→ 从你自己的商品/售后文档里找答案，带 `[1]` 出处
 2. **订单查询**（"订单 ORD-2024-8891 到哪了？"）→ 调用你的订单系统工具拿实时数据
-3. **看图问答**（用户上传商品截图："这个型号是哪款？"）→ 图片 + 文字一起发给视觉模型
+3. **退款申请**（"商品破损，帮我退款"）→ 调用退款工具前**暂停等人工审批**，批准后从断点恢复执行
+4. **看图问答**（用户上传商品截图："这个型号是哪款？"）→ 图片 + 文字一起发给视觉模型
 
-沿途会依次加上：混合检索、Rerank 精排、检索缓存、Prompt Caching、上下文预算、工具/Agent 循环、流式输出、降级链与生产配置。
+沿途会依次加上：混合检索、Rerank 精排、检索缓存、Prompt Caching、上下文预算、工具/Agent 循环、流式输出、降级链与生产配置、**延迟审批与恢复**、**评测回归（基线对比 + CI 门禁）**。
 
 ## 前置约定
 
@@ -313,15 +314,153 @@ $ai = AI::make([
 
 ---
 
+## 第 9 步：涉及钱的操作用人工审批——延迟审批与恢复
+
+前面第 5 步里，模型说查订单就直接查了——查询是只读的，自动执行没问题。但**退款**不一样：一旦 `refund_order` 执行就真的产生业务副作用，不能让模型一句话直接拍板。
+
+Relay 提供两种审批方式，选一种即可：
+
+- **同步钩子 `on_approval`**：同一进程里立刻决定（返回 `true` 允许 / `false` 或字符串理由拒绝），适合"金额小于 100 元自动过、否则转人工"这类轻量规则或 CLI 交互。
+- **延迟审批（生产推荐）**：`defer_approvals => true` 时，模型请求工具后 Runner **先不执行任何工具**，把待审批调用写进 `CheckpointStore` 并返回 `stopReason = 'awaiting_approval'`；等工单系统/主管异步审批后，再 `resumeRun()` 从断点继续：
+
+```php
+use Relay\Agent\AgentRunner;
+use Relay\Agent\ApprovalQueue;
+use Relay\Agent\CheckpointStore;
+use Relay\Retrieval\ArrayCache;
+
+$checkpoints = new CheckpointStore(new ArrayCache(), 3600);   // 生产换 Redis/数据库 CacheStore
+$runner = new AgentRunner($ai->relay(), ['deepseek'], 'deepseek-chat', null, [
+    'checkpoints'     => $checkpoints,      // runResumable/resumeRun 必需
+    'defer_approvals' => true,               // 有工具调用就暂停，等人工决定
+    'approval_timeout' => 3600,              // 超时未审批 → 全部按拒绝处理（fail closed）
+    'max_turns'       => 4,
+    'on_awaiting_approval' => function (string $runId, $result): void {
+        // 发工单 / 企业微信 / 邮件通知审批人
+    },
+]);
+$runner->register($refundTool, $refundHandler);   // refund_order 真正执行退款申请
+
+$queue = new ApprovalQueue($checkpoints);
+$paused = $runner->runResumable('refund:ORD-2024-8891', '订单商品破损，帮我申请退款');
+// $paused->stopReason === 'awaiting_approval'，refundHandler 还没执行
+// $paused->pendingToolCalls 列出待审批调用（每个都有 id）
+
+$queue->approve('refund:ORD-2024-8891', $paused->pendingToolCalls[0]->id);
+// 拒绝：$queue->reject($runId, $callId, '超出 7 天无理由退货期限')
+$finished = $queue->resume($runner, 'refund:ORD-2024-8891');   // 执行获批工具 → 模型基于结果收尾
+echo $finished->answer;
+```
+
+**为什么用延迟审批而不是在请求里同步等**：退款的审批人可能十分钟后才处理，不能让 PHP-FPM 请求一直挂着；`runResumable()` 把状态落盘后立刻返回，Web 层可以渲染"待审批"、审批接口调 `approve()/reject()`，后台 worker 定时跑 `$queue->resumeAll($runner)` 和 `$queue->expireOverdue($runner)`。同一次运行被暂停、恢复、甚至恢复中途进程崩溃，都不会重复执行已获批或已完成的工具（每个工具结果落盘一次检查点），也不会被两个 worker 同时恢复（运行租约）。
+
+**审批超时是 fail-closed**：`approval_timeout` 过期后，即使有人后来点了批准也会被忽略，所有待审批调用按拒绝处理，模型会收到"工具被拒绝"的结果并据此改口（比如提示用户转人工）。被拒绝的工具输出形如 `{"error":"Tool \"refund_order\" was rejected by the approval policy: 超出 7 天无理由退货期限"}`，和其他工具错误一样回填给模型。
+
+**不做的代价**：让模型直接触发退款/删数据/发短信，一次误判就是真实资损；审批逻辑混在业务回调里，失败了无法续跑、进程重启就丢状态。
+
+> 完整状态机与并发租约细节见 [断点续跑与延迟审批](./checkpointing.md) 和 [异步审批队列](./approval-queue.md)。
+
+---
+
+## 第 10 步：改 Prompt / 换模型后怎么不翻车——评测回归
+
+上线后总要改：换 cheaper 模型、调 system prompt、改 chunk 大小、换 rerank 配置。肉眼看起来"应该没问题"，但很可能某类问题悄悄答错了。评测回归就是给客服机器人建一套**固定用例集 + 自动断言**，每次改动跑一遍并与上次基线对比。
+
+配套的离线评测套件 [`examples/support-bot-eval.php`](../examples/support-bot-eval.php) 覆盖三条真实链路：
+
+```php
+use Relay\Evaluation\EvalCase;
+use Relay\Evaluation\EvalChecks;
+use Relay\Evaluation\EvalSuite;
+
+$suite = new EvalSuite('support-bot-regression', [
+    // 1) 普通 FAQ：答案要点 + 不允许推给人工
+    new EvalCase('faq-refund', '退款多久到账？', [
+        EvalChecks::contains(['7 个工作日', '原路退回']),
+        EvalChecks::notContains(['人工客服', '不知道']),
+    ], ['mode' => 'text', 'tags' => ['faq']]),
+
+    // 2) RAG：答案要点 + 出处文件正确
+    new EvalCase('rag-return-policy', '七天无理由退货怎么操作？', [
+        EvalChecks::contains(['申请退货', '原路退款']),
+        EvalChecks::sourcesContain('售后政策.md'),
+    ], ['mode' => 'rag', 'tags' => ['rag']]),
+
+    // 3) Agent：必须查订单工具、不能误调退款、答案包含物流结果
+    new EvalCase('agent-order-lookup', '帮我查订单 A-1001 的物流', [
+        EvalChecks::toolsUsed(['lookup_order']),
+        EvalChecks::toolsNotUsed(['refund_order']),
+        EvalChecks::contains('已发货'),
+    ], [
+        'mode' => 'agent',
+        'agent' => ['max_turns' => 4],
+        'tools' => static function (AgentRunner $runner): void {
+            $runner->register($lookupOrderTool, $lookupOrderHandler);
+        },
+        'tags' => ['agent'],
+    ]),
+], ['system' => '你是电商客服助手，只依据资料和工具返回回答。']);
+
+return [
+    'ai' => $ai,                    // 接真实项目时换成真实 provider 的 AI
+    'suite' => $suite,
+    'evaluator' => ['temperature' => 0.0],   // 低温保证可复现
+];
+```
+
+命令行跑基线并保存 JSON 报告：
+
+```bash
+# 1) 基线：3/3 用例通过，退出码 0
+php tools/eval.php examples/support-bot-eval.php --json=baseline.json
+
+# 2) 正常改动后对比：无回归，退出码 0
+php tools/eval.php examples/support-bot-eval.php --baseline=baseline.json
+
+# 3) 模拟"换模型把退款 FAQ 答坏了"：检测到回归，退出码 3
+SUPPORT_BOT_MODE=bad php tools/eval.php examples/support-bot-eval.php \
+    --baseline=baseline.json --markdown=report.md
+```
+
+回归时报告会直接指出哪个用例、哪条断言退化：
+
+```
+- pass rate (common cases): -33.3%
+- regressions: faq-refund
+  - faq-refund: contains("7 个工作日", "原路退回") — missing "7 个工作日", "原路退回"
+  - faq-refund: notContains("人工客服", "不知道") — unexpected "人工客服"
+```
+
+也可以不经过 CLI，在 PHP 里直接对比（教程脚本第 10 步就是这么跑的）：
+
+```php
+$report = (new Evaluator($ai))->run($suite);
+$baseline = EvalReport::fromJson(file_get_contents('baseline.json'));
+$diff = $report->compare($baseline);
+if ($diff['has_regressions']) {
+    // 阻止发布 / 告警
+}
+```
+
+**为什么值得做**：`Evaluator` 支持 `text / json / rag / agent / custom` 五种链路，断言能用 `contains / notContains / schema / jsonPath / sourcesContain / toolsUsed / toolsNotUsed / custom` 组合出业务规则；`compare()` 只在**共同用例**上算通过率、平均分、成本与 p95 延迟差值，新增/删除用例不会伪装成回归，并同时给出用例级与断言级退化。`tools/eval.php` 的退出码 `0/1/2/3` 可以直接作为 CI 门禁：改 Prompt 的 PR 必须先过评测。用例里还可以挂 `custom()` 接 LLM-as-judge 或 embedding 相似度，按需加深。
+
+**不做的代价**：每次"小改动"靠人工抽测，回归往往等客户投诉才发现；没有基线 diff，也无法判断改动是变好还是变差。
+
+> 更多断言、成本/延迟统计、tag 分组与报告格式见 [评测回归](./evaluation.md)。
+
+---
+
 ## 完整代码与运行
 
-配套示例 [`examples/tutorial-support-bot.php`](../examples/tutorial-support-bot.php) 把上面所有阶段串成一个离线脚本——用 MockHandler 模拟模型、用关键词 embedder 代替 bge-m3，**不需要任何 API key**：
+配套示例 [`examples/tutorial-support-bot.php`](../examples/tutorial-support-bot.php) 把上面所有 11 个阶段串成一个离线脚本——用 MockHandler 模拟模型、用关键词 embedder 代替 bge-m3，**不需要任何 API key**：
 
 ```bash
 php examples/tutorial-support-bot.php
 ```
 
-你会看到分阶段输出：建库 → 混合检索命中订单号 → 精排 → 缓存命中 → 带 [n] 引用的回答 → 工具调用 → 看图问答 → 流式。它是理解整条链路最快的方式，也是你改造自己项目时的骨架。
+你会看到分阶段输出：建库 → 混合检索命中订单号 → 精排 → 缓存命中 → 带 [n] 引用的回答 → 工具调用 → 看图问答 → 流式 → 生产降级 → 退款审批暂停与恢复 → 评测回归基线对比。它是理解整条链路最快的方式，也是你改造自己项目时的骨架。
+
+配套评测套件 [`examples/support-bot-eval.php`](../examples/support-bot-eval.php) 可直接交给 `tools/eval.php` 在 CI 里跑基线对比（见第 10 步）；离线脚本里的脚本化 Provider 换成 `RelayFactory` 构建的真实 `AI` 即可复用到生产。
 
 ## 下一步
 

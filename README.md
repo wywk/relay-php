@@ -262,7 +262,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 **Start here**
 
-- [Tutorial: build a support bot](./docs/tutorial.md) — end-to-end: RAG → hybrid search → rerank → cache → tools → vision → streaming → production (with a runnable offline example)
+- [Tutorial: build a support bot](./docs/tutorial.md) — end-to-end 11-step walkthrough: RAG → hybrid search → rerank → cache → tools/Agent → vision → streaming → production → deferred approval (refund gate + resume) → evaluation regression with baseline comparison (runnable offline: `examples/tutorial-support-bot.php` + `examples/support-bot-eval.php`)
 
 **Core gateway**
 
@@ -327,7 +327,8 @@ the environment; `context-trimming.php` is fully offline:
 
 | Example | Shows |
 | --- | --- |
-| `tutorial-support-bot.php` | end-to-end support bot: all 9 stages of the tutorial in one offline script |
+| `tutorial-support-bot.php` | end-to-end support bot: all 11 stages of the tutorial in one offline script (RAG, tools, approval resume, eval regression) |
+| `support-bot-eval.php` | offline CLI eval suite for the support bot (text / rag / agent cases + baseline regression via `tools/eval.php`) |
 | `quickstart.php` | `AI` facade: preset, chain, ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
 | `incremental-ingest.php` | Offline: incremental ingestion — zero calls on re-ingest, one paragraph re-embedded on edit, metadata change reuses vectors, stale cleanup and reset |

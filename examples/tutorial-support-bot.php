@@ -9,6 +9,7 @@ declare(strict_types=1);
  *   0. 最小聊天      1. RAG 知识库      2. 混合检索 + Rerank
  *   3. 上下文预算/引用  4. 检索缓存        5. 工具调用 / Agent
  *   6. Vision 看图    7. 流式输出        8. 生产配置（降级链）
+ *   9. 退款人工审批（延迟审批 + 恢复）     10. 评测回归（基线对比）
  *
  * 全程零 API key：模型响应用 Guzzle MockHandler 模拟，embedding 用
  * 关键词 relation 的确定性实现代替 bge-m3。网络、缓存、向量库全部本地。
@@ -24,6 +25,11 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use Relay\AI;
 use Relay\Agent\AgentRunner;
+use Relay\Agent\ApprovalQueue;
+use Relay\Agent\CheckpointStore;
+use Relay\DTO\AgentResult;
+use Relay\DTO\ToolCall;
+use Relay\Evaluation\Evaluator;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\DTO\Document;
 use Relay\DTO\EmbeddingResponse;
@@ -75,6 +81,27 @@ function chatResponse(string $content): Response
         ]],
         'usage' => ['prompt_tokens' => 40, 'completion_tokens' => 20, 'total_tokens' => 60],
     ], JSON_THROW_ON_ERROR));
+}
+
+function toolCallResponse(string $name, array $arguments, string $id = 'call_1'): Response
+{
+    return new Response(200, [], json_encode([
+        'id' => 'chatcmpl-tool', 'object' => 'chat.completion', 'model' => 'demo-chat',
+        'choices' => [[
+            'index' => 0, 'finish_reason' => 'tool_calls',
+            'message' => [
+                'role' => 'assistant', 'content' => '',
+                'tool_calls' => [[
+                    'id' => $id, 'type' => 'function',
+                    'function' => [
+                        'name' => $name,
+                        'arguments' => json_encode($arguments, JSON_UNESCAPED_UNICODE),
+                    ],
+                ]],
+            ],
+        ]],
+        'usage' => ['prompt_tokens' => 30, 'completion_tokens' => 10],
+    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
 }
 
 function clientWith(array $responses): Client
@@ -288,5 +315,109 @@ $ai8 = AI::make([
 ]);
 echo '降级: '.$ai8->ask('你好')."\n";
 
-echo "\n全部 9 个阶段完成（离线，无真实网络请求）。\n";
+// ---- 第 9 步：人工审批（退款暂停 → 批准 → 恢复） -------------------------
+heading(9, '人工审批（退款：延迟审批 + 状态恢复）');
+$ai9 = AI::make([
+    'providers' => [[
+        'name' => 'demo', 'api_key' => 'sk-demo',
+        'base_uri' => 'https://api.demo.local/v1',
+        'client' => clientWith([
+            // turn 1: 模型请求调用退款工具 → 被 defer_approvals 拦下暂停
+            toolCallResponse('refund_order', ['order_id' => 'ORD-2024-8891', 'reason' => '商品破损']),
+            // turn 2: 审批通过、工具执行后，模型基于工具结果收尾
+            chatResponse('已为订单 ORD-2024-8891 提交退款申请，预计 3-7 个工作日原路退回。'),
+        ]),
+    ]],
+    'model' => 'demo-chat',
+]);
+$refundCalls = [];
+$checkpoints = new CheckpointStore(new ArrayCache(), 3600);
+$approvalRunner = new AgentRunner($ai9->relay(), ['demo'], 'demo-chat', null, [
+    'checkpoints' => $checkpoints,          // runResumable/resumeRun 必需
+    'defer_approvals' => true,               // 有工具调用就暂停，等人工决定
+    'approval_timeout' => 3600,              // 超时未审批 → 全部按拒绝处理（fail closed）
+    'max_turns' => 4,
+    'system' => '你是电商客服助手。涉及退款必须调用 refund_order 并等待人工审批。',
+    'on_awaiting_approval' => static function (string $runId, AgentResult $result): void {
+        echo "  [通知] {$runId} 等待人工审批，待审批调用数: ".count($result->pendingToolCalls)."\n";
+    },
+]);
+$approvalRunner->register(new Tool('refund_order', '为订单提交退款申请（需人工审批）', [
+    'type' => 'object',
+    'properties' => [
+        'order_id' => ['type' => 'string'],
+        'reason' => ['type' => 'string'],
+    ],
+    'required' => ['order_id'],
+]), static function (array $args) use (&$refundCalls): string {
+    $refundCalls[] = (string) ($args['order_id'] ?? '');
+
+    return json_encode([
+        'refund_id' => 'RF-9001',
+        'order_id' => $args['order_id'] ?? '',
+        'status' => 'accepted',
+    ], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+});
+
+$queue = new ApprovalQueue($checkpoints);
+$runId = 'refund:ORD-2024-8891';
+$paused = $approvalRunner->runResumable($runId, '订单 ORD-2024-8891 商品破损，帮我申请退款');
+$pendingLabels = array_map(static function (ToolCall $call): string {
+    return $call->name.'#'.$call->id;
+}, $paused->pendingToolCalls);
+echo '暂停状态: '.$paused->stopReason.' | 待审批: '.implode(', ', $pendingLabels)."\n";
+echo '审批前退款工具执行: '.(count($refundCalls) === 0 ? '无（尚未执行）' : '已执行')."\n";
+foreach ($queue->pending() as $entry) {
+    echo '  ApprovalQueue pending: run_id='.$entry['run_id'].' expired='.($entry['expired'] ? 'yes' : 'no')."\n";
+}
+
+// 主管在后台/工单系统里点了"批准"；拒绝写法：
+// $queue->reject($runId, $callId, '超出 7 天无理由退货期限');
+$approvalCallId = $paused->pendingToolCalls[0]->id ?? '';
+$queue->approve($runId, $approvalCallId);
+$finished = $queue->resume($approvalRunner, $runId);
+echo '批准后恢复: stopReason='.$finished->stopReason.' | 回答: '.$finished->answer."\n";
+echo '工具结果: '.json_encode($finished->toolResults, JSON_UNESCAPED_UNICODE)."\n";
+echo '退款工具实际执行: '.(count($refundCalls) === 1 ? 'refund_order('.$refundCalls[0].')' : '未执行')."\n";
+echo "生产用法：Web 请求调 runResumable 暂停 → 工单/前端展示 queue->pending() → 审批接口调 approve/reject →\n";
+echo "后台 worker 调 queue->resumeAll(\$runner) 和 queue->expireOverdue(\$runner)，并发/超时由 ApprovalQueue 兜底。\n";
+
+// ---- 第 10 步：评测回归 -----------------------------------------------------
+heading(10, '评测回归（固定用例集 + 基线对比）');
+// 套件文件同时支持 CLI：php tools/eval.php examples/support-bot-eval.php --json=baseline.json
+$evalGood = require __DIR__.'/support-bot-eval.php';
+$baselineReport = (new Evaluator($evalGood['ai'], $evalGood['evaluator'] ?? []))->run($evalGood['suite']);
+$baselineSummary = $baselineReport->summary();
+printf(
+    "基线: %d/%d 用例通过 (pass_rate=%.1f%%, 平均分=%.2f)\n",
+    $baselineSummary['passed'],
+    $baselineSummary['total'],
+    $baselineSummary['pass_rate'] * 100,
+    $baselineSummary['score_avg']
+);
+
+// 模拟一次"改坏 Prompt / 换模型"的回归：退款 FAQ 退化成"请咨询人工客服"
+$GLOBALS['supportBotEvalMode'] = 'bad';
+$evalBad = require __DIR__.'/support-bot-eval.php';
+unset($GLOBALS['supportBotEvalMode']);
+$currentReport = (new Evaluator($evalBad['ai'], $evalBad['evaluator'] ?? []))->run($evalBad['suite']);
+$currentSummary = $currentReport->summary();
+printf(
+    "模拟回归后: %d/%d 用例通过 (pass_rate=%.1f%%, 平均分=%.2f)\n",
+    $currentSummary['passed'],
+    $currentSummary['total'],
+    $currentSummary['pass_rate'] * 100,
+    $currentSummary['score_avg']
+);
+$diff = $currentReport->compare($baselineReport);
+echo 'pass_rate_delta: '.number_format($diff['pass_rate_delta'] * 100, 1).'% | has_regressions: '.($diff['has_regressions'] ? 'yes' : 'no')."\n";
+echo 'regressions: '.implode(', ', $diff['regressions'])."\n";
+foreach ($diff['regressed_checks'] as $check) {
+    echo '  - '.$check['case'].': '.$check['check'].' — '.($check['detail'] ?? 'regressed')."\n";
+}
+echo "CI 门禁用法（退出码：0 通过 / 2 用例失败 / 3 有回归）：\n";
+echo "  php tools/eval.php examples/support-bot-eval.php --json=baseline.json\n";
+echo "  SUPPORT_BOT_MODE=bad php tools/eval.php examples/support-bot-eval.php --baseline=baseline.json --markdown=report.md\n";
+
+echo "\n全部 11 个阶段完成（离线，无真实网络请求）。\n";
 echo "改造自己的项目时，把每个阶段的 mock client 换成真实 provider 配置即可。\n";

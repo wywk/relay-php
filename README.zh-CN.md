@@ -254,7 +254,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 **从这里开始**
 
-- [实战教程：搭建客服助手](./docs/tutorial.md) — 端到端：RAG → 混合检索 → 精排 → 缓存 → 工具 → 视觉 → 流式 → 生产（附可离线运行的完整示例）
+- [实战教程：搭建客服助手](./docs/tutorial.md) — 端到端 11 步：RAG → 混合检索 → 精排 → 缓存 → 工具/Agent → 视觉 → 流式 → 生产 → 延迟审批（退款暂停/恢复）→ 评测回归基线对比（附可离线运行的 `examples/tutorial-support-bot.php` 与 `examples/support-bot-eval.php`）
 
 **网关核心**
 
@@ -318,7 +318,8 @@ composer test
 
 | 示例 | 演示内容 |
 | --- | --- |
-| `tutorial-support-bot.php` | 端到端客服助手：教程 9 个阶段串在一个离线脚本里 |
+| `tutorial-support-bot.php` | 端到端客服助手：教程 11 个阶段串在一个离线脚本里（RAG、工具、审批恢复、评测回归） |
+| `support-bot-eval.php` | 离线 CLI 评测套件：客服机器人 text / rag / agent 用例 + `tools/eval.php` 基线回归 |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
 | `incremental-ingest.php` | 离线：增量入库——重复入库零调用、改一段只算一段、metadata 变更复用向量、删段清理与 reset |
