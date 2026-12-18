@@ -70,6 +70,18 @@ final class ToolRegistry implements ToolExecutor, AsyncToolExecutor
     }
 
     /**
+     * Raw handlers keyed by tool name (aligned with definitions()). Used by
+     * adapters such as McpServer::addToolsFrom() that need to expose registry
+     * tools elsewhere without going through execute()'s JSON error wrapping.
+     *
+     * @return array<string, callable>
+     */
+    public function handlers(): array
+    {
+        return $this->handlers;
+    }
+
+    /**
      * Dispatch a call. Unknown tools and handler exceptions become JSON error
      * strings rather than thrown exceptions, so the agent loop can continue.
      *

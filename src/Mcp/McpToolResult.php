@@ -56,6 +56,24 @@ final class McpToolResult
     }
 
     /**
+     * Wire representation for an MCP `tools/call` result (used by McpServer).
+     *
+     * @return array<string, mixed>
+     */
+    public function toArray(): array
+    {
+        $out = ['content' => $this->content];
+        if ($this->isError) {
+            $out['isError'] = true;
+        }
+        if ($this->structuredContent !== null) {
+            $out['structuredContent'] = $this->structuredContent;
+        }
+
+        return $out;
+    }
+
+    /**
      * Flatten the content blocks into the string fed back to the model.
      */
     public function text(): string

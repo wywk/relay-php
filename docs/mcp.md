@@ -337,6 +337,7 @@ php tools/mcp-smoke.php
 ## 相关文档
 
 - [Agent 工具循环](./agent.md) — 工具注册、并行执行、审批钩子、会话持久化
+- [MCP server](./mcp-server.md) — 反方向：把 Relay 工具 / 资源 / 提示词发布成 MCP server（stdio 与 Streamable HTTP）
 - [工具调用（手动两轮）](./function-calling.md) — 底层 wire 格式
 - [离线示例 mcp-tools.php](../examples/mcp-tools.php) — 启动真实子进程 MCP server，注册工具并跑完一次 Agent 循环
 - [离线示例 mcp-oauth.php](../examples/mcp-oauth.php) — OAuth 发现 / PKCE / 令牌刷新 + 401 重试 + 并发 `callTools`（脚本化传输，无需网络）

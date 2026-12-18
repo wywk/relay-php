@@ -110,6 +110,31 @@ if ($path === '/v1/chat/completions') {
     return;
 }
 
+if ($path === '/api' || strpos($path, '/api/') === 0) {
+    header('Content-Type: application/json');
+    $headers = function_exists('getallheaders') ? getallheaders() : [];
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if ($auth === '') {
+        foreach ($headers as $name => $value) {
+            if (strcasecmp((string) $name, 'Authorization') === 0) {
+                $auth = (string) $value;
+                break;
+            }
+        }
+    }
+    echo json_encode([
+        'method' => $_SERVER['REQUEST_METHOD'] ?? 'GET',
+        'path' => $path,
+        'query' => $_GET,
+        'authorization' => $auth,
+        'x_trace' => $_SERVER['HTTP_X_TRACE'] ?? null,
+        'content_type' => $_SERVER['CONTENT_TYPE'] ?? null,
+        'body' => file_get_contents('php://input'),
+    ]);
+
+    return;
+}
+
 if ($path === '/mcp-plain' || $path === '/mcp-auth') {
     header('Content-Type: application/json');
     $authHeader = $_SERVER['HTTP_AUTHORIZATION'] ?? '';

@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.15.0] - 2026-12-18
+
+### Added — MCP Server 端（stdio + Streamable HTTP）+ OpenAPI 3 → Tools 生成器
+
+- **新增 `Relay\Mcp\McpServer`**（零新增依赖，全部追加式 API）：把 Relay 工具 / 资源 / 提示词发布成标准 MCP server，供 Claude Desktop / Cursor / 另一个 `McpClient` 调用。
+  - 协议方法：`initialize`（协议版本协商 2025-06-18 / 2025-03-26 / 2024-11-05，能力按已注册内容生成，支持 `instructions`）、`ping`（`{}`）、`tools/list`、`tools/call`、`resources/list`、`resources/read`、`prompts/list`、`prompts/get`；通知静默消费；`handle()` 返回响应或 `null`，`handleBatch()` 支持 JSON-RPC 批量（空批 `-32600`）；错误码 `-32700` / `-32600` / `-32601` / `-32602` / `-32603` 完整区分。
+  - 工具注册：`tool($name, $description, $schema, $handler)`、`addTool(Tool, $handler)`、`addToolsFrom(ToolRegistry, ['prefix' => ..., 'only' => ..., 'exclude' => ...])`；handler 返回 `string` / 标量（`true`/`false`、`null`→空串）/ `array`（默认 JSON 文本；带 `content` 键按 MCP 结果透传）/ `McpToolResult`（新增 `toArray()`）；Promise 返回值自动等待；handler 异常默认转 `isError: true` 文本结果（`tool_errors_as_results => false` 时转 `-32603` 协议错误），未知工具 `-32602`。
+  - 资源：`addResource($uri, $name, $loader, $mimeType, $description)`，loader 可返回文本 / `McpResourceContent`（text 或 base64 blob）/ 内容数组 / 列表，`resources/read` 输出 `{contents:[...]}`，默认 mimeType 自动补全。
+  - 提示词：`addPrompt($name, $description, $renderer, $arguments)`，renderer 可返回字符串（单条 user 消息）、消息数组（支持 `content` 字符串 / 内容块 / 块列表或 `text` 简写）、`McpPromptResult`、或 `{description, messages}`；参数定义规范化输出 `{name, description?, required}`。
+  - 传输：新增 `McpServerTransport` 接口（`receive` / `send` / `eof` / `close`）；`StdioServerTransport`（STDIN 非阻塞 + `stream_select`，逐行 JSON-RPC 到 STDOUT，可注入输入/输出流，非法 JSON 行抛错由 `serve()` 转 `-32700` 并回调 `onError`，EOF 正常退出）；`McpServer::serve($transport, ?$onError)` 统一处理单条 / 批量 / 解析错误；`McpServerHttp` 提供无状态 Streamable HTTP 入口（`handle(HttpRequest): HttpResponse` / `handleRaw()`：POST 请求 200 JSON、通知 202 空体、批量 200 数组或 202、非法 JSON/空体 400 `-32700`、`[]` 400 `-32600`、非请求对象 200 带 `-32600`、非 POST 405 + `Allow: POST`；不签发 session，无 GET SSE 服务端推送，适合 PHP-FPM）。
+  - 配套增量：`ToolRegistry::handlers()` 暴露原始 handler 映射（供 `addToolsFrom()` 不经过 `execute()` 的 JSON 错误包装直接暴露），`McpToolResult::toArray()` 输出 wire 结果。
+- **新增 `Relay\OpenApi\OpenApiToolkit` + `OpenApiException`**：把 OpenAPI 3.x JSON 文档（数组 / JSON 字符串 / `fromJson()` / `fromFile()`）转成 Relay `Tool` 定义 + HTTP handler。
+  - 名称与描述：优先 `operationId`，否则 `method_path` 生成（`/` → `get_root`）；非法字符清洗、首尾修剪、64 字符截断、重名 `_2` / `_3` 去重、可选 `prefix`；描述拼接 `summary` + `description`。
+  - 参数：path / query / header 参数映射到顶层 JSON Schema 属性（path 始终 required；`required: true` 生效；cookie 参数忽略；同名跨位置自动加位置前缀；未声明的路径占位符自动补 required string）；本地 `$ref`（`#/...`，含 `~0`/`~1` 转义）完整内联，递归 schema 在成环处截断为占位对象；外部 `$ref` 明确报错。
+  - 请求体：内容类型优先级 `application/json` → `*json*` → `application/x-www-form-urlencoded` → 首个；object schema 且属性不与参数冲突时扁平化到工具参数（body required 时把 body schema 的 `required` 合并进工具 required），冲突或非 object 时整体暴露为 `body`（再冲突 `body_2`…）；JSON 编码或 `http_build_query` 编码。
+  - 请求构建：服务器 URL `{variable}` 模板与 `server_variables`、operation/path 级 `servers` 覆盖、`base_url` 覆盖；query 支持标量、重复数组键、`explode: false` 逗号连接、关联数组 / `deepObject` 括号形式；路径参数 `rawurlencode`；默认 `headers` / `query`；`Accept: application/json` 默认；安全方案支持 `apiKey`（header/query/cookie）、`http` basic/bearer、`oauth2`/`openIdConnect`（Bearer），多备选要求选择第一个可完全满足的方案，`security: []` 关闭认证，凭证支持字符串或 `['token'|'api_key'|'username'+'password']` 数组。
+  - 过滤与调用：`include` / `exclude`（匹配 operationId 或 `"<method>:<path>"` / `"<METHOD> <path>"`，大小写不敏感）、`tags`、`include_deprecated`（默认包含）；`tools()` / `toolNames()` / `handlers()` / `register(ToolRegistry)` / `call($tool, $args)`；响应返回原始 body 文本（204/空体返回空串），`max_response_chars` 截断；非 2xx 与网络错误抛 `OpenApiException`（`status()` / `responseBody()` / `getPrevious()`）；缺必填参数在发请求前报错；`client` / `transport` 支持 `Transport`、Guzzle 客户端或 `CurlTransport` 选项数组。
+- **测试与示例**：新增 `tests/McpServerTest.php`（9 用例 / 190 断言：握手协商与能力、ping、工具结果归一化与错误语义、`addToolsFrom` 前缀/过滤/Promise、资源各种 loader 形状、提示词各种 renderer 形状、HTTP 入口状态码与批量、`serve()` 循环批量/解析错误/EOF、与 `McpClient` 的 stdio 子进程端到端全链路）；新增 `tests/fixtures/mcp-relay-server.php`；新增 `tests/OpenApiToolkitTest.php`（5 用例 / 133 断言：schema 生成与 `$ref`/递归/扁平化/冲突回退/表单/安全/过滤/命名边界、非法输入与 ref 报错、脚本化传输的完整请求构建与错误处理/截断/ToolRegistry 集成、本地真实 HTTP 服务器端到端）；`tests/fixtures/http-router.php` 新增 `/api/*` 回显路由。新增离线示例 `examples/mcp-server.php`（HTTP 入口演示 + `--stdio` 真实 stdio server 模式）与 `examples/openapi-tools.php`（脚本化 Pet API），双版本实跑输出一致。新增 `docs/mcp-server.md`、`docs/openapi.md`，`docs/mcp.md` 补充对应链接，中英 README 特性/文档索引/示例表同步。全量 **804 tests / 3947 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.14.0] - 2026-12-18
 
 ### Added — MCP OAuth 授权与令牌刷新 + 并发请求
