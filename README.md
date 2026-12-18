@@ -332,6 +332,7 @@ the environment; `context-trimming.php` is fully offline:
 | `tutorial-support-bot.php` | end-to-end support bot: all 11 stages of the tutorial in one offline script (RAG, tools, approval resume, eval regression) |
 | `support-bot-eval.php` | offline CLI eval suite for the support bot (text / rag / agent cases + baseline regression via `tools/eval.php`) |
 | `support-service/` | runnable AI customer-service web app: chat page + SSE, `search_kb` / `lookup_order` / `refund_order` tools, selective deferred approval API, file-backed sessions; `php -S 127.0.0.1:8080 examples/support-service/server.php` |
+| `support-service/setup.php` | interactive launcher: lists the 12 provider blocks from `env.example`, asks for one key, writes `.env` (0600) and starts the server (`--list` / `--provider=... --key=... --start` for non-interactive) |
 | `support-service/env.example` + `check-llm.php` | copy-paste `.env` template for real LLM providers (DeepSeek / Qwen / OpenAI / Claude / Gemini / Azure / Ollama ...) plus a self-check CLI (connectivity, function calling, `--service` end-to-end) |
 | `quickstart.php` | `AI` facade: preset, chain, ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |

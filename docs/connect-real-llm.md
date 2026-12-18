@@ -5,7 +5,35 @@
 
 这篇不讲原理，只给**可以直接照抄的配置**：先让示例 AI 客服接上真实模型并验证，再给出在你自己的 PHP 项目里接同一个模型的最小代码。
 
-## 1. 三步接上 AI 客服服务
+## 1. 接上 AI 客服服务
+
+### 一键交互式（推荐）
+
+```bash
+php examples/support-service/setup.php
+```
+
+脚本会读取 `env.example`，把 **12 家厂商配置逐条列出来**（协议 / 端点 / 默认模型 / 是否要 key）；输入编号（或 id）、粘贴 key，就自动生成 `examples/support-service/.env`（权限 0600）并询问是否立即启动服务；Azure 会额外问资源名和部署名，火山方舟会问推理接入点 ID。
+
+非交互写法（适合脚本/CI）与只看配置：
+
+```bash
+# 逐条列出 12 家厂商配置，不写文件
+php examples/support-service/setup.php --list
+
+# 直接生成 .env 并启动
+php examples/support-service/setup.php --provider=deepseek --key=sk-xxx --start
+
+# 换厂商 / 换端口 / 写指定文件 / 覆盖已有 .env
+php examples/support-service/setup.php --provider=qwen --key=sk-xxx --port=8081 --force
+php examples/support-service/setup.php --provider=ollama --start          # 本地 Ollama 无需 key
+php examples/support-service/setup.php --provider=azure --key=az-key \
+    --azure-resource=my-resource --azure-deployment=gpt-4o-mini --start
+```
+
+可用 `--provider`：`deepseek` / `qwen` / `kimi` / `zhipu` / `siliconflow` / `openai` / `openrouter` / `ark` / `ollama` / `anthropic` / `gemini` / `azure`（或直接写编号 1–12）；完整参数见 `setup.php --help`。
+
+### 手动三步（想自己控制 .env 内容时）
 
 ```bash
 # 1) 复制配置模板（.env 已加入 .gitignore，不会被提交）
@@ -229,4 +257,4 @@ curl -s https://api.deepseek.com/v1/chat/completions \
 - [Provider 接入](./providers.md) — 自定义头、Gemini / Azure 细节与请求映射
 - [配置参考](./configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [快速上手](./getting-started.md) — 安装与第一个请求
-- 模板与脚本：[`examples/support-service/env.example`](../examples/support-service/env.example)、[`examples/support-service/check-llm.php`](../examples/support-service/check-llm.php)
+- 模板与脚本：[`examples/support-service/env.example`](../examples/support-service/env.example)、[`examples/support-service/setup.php`](../examples/support-service/setup.php)、[`examples/support-service/check-llm.php`](../examples/support-service/check-llm.php)

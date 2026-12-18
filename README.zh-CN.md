@@ -323,6 +323,7 @@ composer test
 | `tutorial-support-bot.php` | 端到端客服助手：教程 11 个阶段串在一个离线脚本里（RAG、工具、审批恢复、评测回归） |
 | `support-bot-eval.php` | 离线 CLI 评测套件：客服机器人 text / rag / agent 用例 + `tools/eval.php` 基线回归 |
 | `support-service/` | 可运行的 AI 客服 Web 应用：聊天页 + SSE、search_kb / lookup_order / refund_order 工具、选择性延迟审批接口、文件持久化会话；`php -S 127.0.0.1:8080 examples/support-service/server.php` |
+| `support-service/setup.php` | 一键启动器：逐条列出 `env.example` 里 12 家厂商配置，选编号填 key，生成 `.env`（0600）并启动服务（非交互用 `--list` / `--provider=... --key=... --start`） |
 | `support-service/env.example` + `check-llm.php` | 真实模型照抄配置模板（DeepSeek / 通义 / OpenAI / Claude / Gemini / Azure / Ollama 等 12 家）+ 自检 CLI（连通性、function calling、`--service` 全链路） |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |

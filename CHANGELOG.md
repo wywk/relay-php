@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.16.2] - 2026-12-18
+
+### Added — 一键生成 `.env` 并启动服务（`setup.php`）
+
+- **`examples/support-service/setup.php`**（CLI 启动器）：
+  - 读取 `env.example` 并解析出 12 个厂商配置块（标题、`# provider: id`、`LLM_*` 变量，模板为单一来源）；`--list` 或交互模式继续逐条列出：协议、端点/资源与部署、默认模型、Key 是否必填。
+  - 交互模式：输入编号或 id 选择厂商 → 填 Key（终端 TTY 下隐藏输入；占位符 key 拒绝）→ Azure 追问资源名/部署名（模型默认跟随部署名）、火山方舟占位模型追问推理接入点 ID → 展示打码后的将写入配置 → 已有 `.env` 时确认是否覆盖 → 生成 `.env`（临时文件 + 原子 rename，权限 0600）→ TTY 下询问是否立即启动服务（`php -S`）。
+  - 非交互模式：`--provider=<id|编号> --key=<key> [--model=] [--base-uri=] [--azure-resource=] [--azure-deployment=] [--azure-api-version=] [--env-file=] [--force] [--start|--no-start] [--host=] [--port=]`；缺 key/占位符/缺模型/已有文件未 `--force` 均给出明确错误与非零退出码；`--help`。
+  - 启动服务时通过 `SUPPORT_ENV_FILE` 把生成的 `.env` 路径传给子进程（支持自定义 `--env-file`），`Ctrl+C` 正常停止。
+- **`examples/support-service/env.example`**：每个厂商块新增 `# provider: <id>`（deepseek / qwen / kimi / zhipu / siliconflow / openai / openrouter / ark / ollama / anthropic / gemini / azure）供脚本稳定寻址；头部加入 `setup.php` 一键用法。
+- **文档**：`docs/connect-real-llm.md` 第 1 节改为「一键交互式（推荐）+ 手动三步」，补充非交互示例与 12 个 provider id；`docs/tutorial-ai-service.md` 第 0 节与中英 README 示例表同步加入 `setup.php`。
+- **测试**：新增 `tests/SupportSetupScriptTest.php`（6 用例 / 89 断言：`--list` 12 家清单、非交互生成 DeepSeek `.env` 与 0600 权限/密钥打码、Ollama 无 key 与 Azure 资源部署、火山方舟占位模型校验、缺 key/占位符拒绝与 `--force` 覆盖保护、管道交互式流程含 Azure 追问）。全量 **819 tests / 4141 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）；`setup.php --start --port=18188` 实测拉起的服务 `/api/health` 返回 `mode=live`；文档链接 407 个 / 50 个 markdown 零失效。
+
 ## [2.16.1] - 2026-12-18
 
 ### Added — 真实模型接入示例（照抄 `.env` 模板 + 自检脚本）

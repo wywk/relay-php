@@ -33,17 +33,16 @@ curl -N -X POST http://127.0.0.1:8080/api/chat/stream \
   -d '{"session_id":"demo","message":"运费怎么算？"}'
 ```
 
-接入真实模型（照着配即可，模板已经按厂商分好组）：
+接入真实模型（照着配即可）：
 
 ```bash
-# 1) 复制配置模板，编辑 .env 填入 key（默认 DeepSeek，其它厂商块在文件里）
-cp examples/support-service/env.example examples/support-service/.env
+# 一键交互式：逐条列出 12 家厂商配置 → 选编号 → 填 key → 生成 .env 并启动
+php examples/support-service/setup.php
 
-# 2) 自检：配置 + 连通性 + 工具调用 + 完整客服链路
-php examples/support-service/check-llm.php --service
-
-# 3) 启动
-php -S 127.0.0.1:8080 examples/support-service/server.php
+# 也可以手动三步：
+cp examples/support-service/env.example examples/support-service/.env   # 1) 复制模板并填 key
+php examples/support-service/check-llm.php --service                     # 2) 自检：连通性 + 工具调用 + 完整客服链路
+php -S 127.0.0.1:8080 examples/support-service/server.php                # 3) 启动
 ```
 
 也可以直接用环境变量（覆盖 `.env`），支持 OpenAI 兼容协议、Anthropic Claude、Google Gemini、Azure OpenAI 与本地 Ollama：
@@ -283,4 +282,4 @@ SSE 会占用一个 PHP-FPM worker 直到响应结束：为 `/api/chat/stream` �
 - [可观测性](./observability.md) — trace、成本、usage 与 OTLP 导出
 - [评测回归](./evaluation.md) — 固定用例集、基线对比与 CI 门禁
 - 配套示例代码：[`examples/support-service/`](../examples/support-service/)（`server.php` / `app.php` / `public/index.html` / `knowledge/`）
-- [接入真实模型：照着配](./connect-real-llm.md) — `env.example` 模板、12 个厂商配置表、`check-llm.php` 自检与最小接入代码
+- [接入真实模型：照着配](./connect-real-llm.md) — `setup.php` 一键生成 .env 并启动、`env.example` 模板、12 个厂商配置表、`check-llm.php` 自检与最小接入代码
