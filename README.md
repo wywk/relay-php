@@ -264,6 +264,7 @@ All guides are in Chinese; code samples are language-neutral.
 
 - [Tutorial: build a support bot](./docs/tutorial.md) — end-to-end 11-step walkthrough: RAG → hybrid search → rerank → cache → tools/Agent → vision → streaming → production → deferred approval (refund gate + resume) → evaluation regression with baseline comparison (runnable offline: `examples/tutorial-support-bot.php` + `examples/support-bot-eval.php`)
 - [Tutorial: ship the AI support service](./docs/tutorial-ai-service.md) — turn the bot into a real web AI customer-service app: runnable service with chat UI, SSE streaming + deferred approvals, real LLM or offline demo mode, persistent sessions/checkpoints, approval API, knowledge base, deployment notes (`examples/support-service/`)
+- [Connect a real LLM](./docs/connect-real-llm.md) — copy-paste `.env` template for 12 providers (DeepSeek / Qwen / Kimi / Zhipu / SiliconFlow / OpenAI / OpenRouter / Volcengine Ark / Ollama / Claude / Gemini / Azure), `check-llm.php` connectivity + tool-calling self-check, troubleshooting table, and minimal `AI::make` code for your own project (`examples/support-service/env.example`)
 
 **Core gateway**
 
@@ -331,6 +332,7 @@ the environment; `context-trimming.php` is fully offline:
 | `tutorial-support-bot.php` | end-to-end support bot: all 11 stages of the tutorial in one offline script (RAG, tools, approval resume, eval regression) |
 | `support-bot-eval.php` | offline CLI eval suite for the support bot (text / rag / agent cases + baseline regression via `tools/eval.php`) |
 | `support-service/` | runnable AI customer-service web app: chat page + SSE, `search_kb` / `lookup_order` / `refund_order` tools, selective deferred approval API, file-backed sessions; `php -S 127.0.0.1:8080 examples/support-service/server.php` |
+| `support-service/env.example` + `check-llm.php` | copy-paste `.env` template for real LLM providers (DeepSeek / Qwen / OpenAI / Claude / Gemini / Azure / Ollama ...) plus a self-check CLI (connectivity, function calling, `--service` end-to-end) |
 | `quickstart.php` | `AI` facade: preset, chain, ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | Offline end-to-end RAG: ingest → search → cache → grounded answer |
 | `incremental-ingest.php` | Offline: incremental ingestion — zero calls on re-ingest, one paragraph re-embedded on edit, metadata change reuses vectors, stale cleanup and reset |

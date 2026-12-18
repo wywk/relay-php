@@ -17,10 +17,17 @@ declare(strict_types=1);
  *    defer_approvals）、退款审批队列，暴露 chat / decide / pendingApprovals
  *  - support_service()：按环境变量选择离线演示或真实 LLM
  *
- * 环境变量：
- *   DEEPSEEK_API_KEY / LLM_API_KEY  配置后进入真实模型模式（OpenAI 兼容协议）
- *   LLM_BASE_URI                    默认 https://api.deepseek.com/v1
- *   LLM_MODEL                       默认 deepseek-chat
+ * 环境变量（完整模板与各厂商配置见同目录 env.example）：
+ *   DEEPSEEK_API_KEY / LLM_API_KEY  配置后进入真实模型模式
+ *   LLM_TYPE                        协议：openai（默认）/ anthropic / gemini / azure / ollama
+ *   LLM_BASE_URI                    端点；按 LLM_TYPE 有默认值（默认 DeepSeek）
+ *   LLM_MODEL                       模型名；默认随协议/厂商
+ *   LLM_TIMEOUT                     请求超时秒数，默认 60
+ *   LLM_MAX_RETRIES                 失败重试次数，默认 2
+ *   LLM_HEADERS                     额外请求头 JSON，例如 {"X-Tenant":"acme"}
+ *   LLM_AZURE_RESOURCE / LLM_AZURE_DEPLOYMENT / LLM_AZURE_API_VERSION
+ *                                   LLM_TYPE=azure 时的资源名 / 部署名 / API 版本
+ *   SUPPORT_ENV_FILE                自定义 .env 路径，默认同目录 .env
  *   SUPPORT_OFFLINE=1               强制离线演示模式
  *   SUPPORT_DATA_DIR                会话/审批/缓存目录，默认系统临时目录
  */
@@ -900,6 +907,225 @@ TXT;
 }
 
 /**
+ * 可选的本地 .env 文件路径（默认同目录 .env；可用 SUPPORT_ENV_FILE 覆盖）。
+ */
+function support_env_file(): string
+{
+    $custom = getenv('SUPPORT_ENV_FILE');
+    if (is_string($custom) && trim($custom) !== '') {
+        return trim($custom);
+    }
+
+    return __DIR__.'/.env';
+}
+
+/**
+ * 极简 .env 读取：KEY=value、export KEY=value、单双引号、# 注释。
+ * 已存在于进程环境的变量优先，不会被 .env 覆盖（方便命令行临时覆盖）。
+ */
+function support_load_dotenv(?string $path = null): void
+{
+    static $loaded = [];
+    $path = $path ?? support_env_file();
+    if (isset($loaded[$path])) {
+        return;
+    }
+    $loaded[$path] = true;
+    if (! is_file($path) || ! is_readable($path)) {
+        return;
+    }
+    $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+    if (! is_array($lines)) {
+        return;
+    }
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#') {
+            continue;
+        }
+        if (stripos($line, 'export ') === 0) {
+            $line = trim(substr($line, 7));
+        }
+        $eq = strpos($line, '=');
+        if ($eq === false) {
+            continue;
+        }
+        $name = trim(substr($line, 0, $eq));
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $name) !== 1) {
+            continue;
+        }
+        $value = trim(substr($line, $eq + 1));
+        if ($value !== '' && ($value[0] === '"' || $value[0] === "'")) {
+            $quote = $value[0];
+            $value = substr($value, 1);
+            $end = strpos($value, $quote);
+            if ($end !== false) {
+                $value = substr($value, 0, $end);
+            }
+        } elseif (($hash = strpos($value, ' #')) !== false) {
+            $value = rtrim(substr($value, 0, $hash));
+        }
+        $existing = getenv($name);
+        if ($existing !== false && $existing !== '') {
+            continue;
+        }
+        putenv($name.'='.$value);
+        $_ENV[$name] = $value;
+    }
+}
+
+/**
+ * 读取配置：进程环境 > .env > 默认值。
+ */
+function support_env(string $name, ?string $default = null): ?string
+{
+    support_load_dotenv();
+    $value = getenv($name);
+    if (! is_string($value) || $value === '') {
+        return $default;
+    }
+
+    return $value;
+}
+
+/**
+ * 根据环境变量拼出真实模型配置（demo 模式下 ai_config 为 null）。
+ * check-llm.php 与 support_service() 共用同一份解析，改一处即可。
+ *
+ * @return array<string, mixed>
+ */
+function support_llm_config(): array
+{
+    $type = strtolower((string) support_env('LLM_TYPE', 'openai'));
+    if ($type === 'google') {
+        $type = 'gemini';
+    }
+    $apiKey = support_env('LLM_API_KEY');
+    if ($apiKey === null) {
+        $apiKey = support_env('DEEPSEEK_API_KEY', '');
+    }
+    if (! is_string($apiKey)) {
+        $apiKey = '';
+    }
+    $forceOffline = support_env('SUPPORT_OFFLINE', '0') === '1';
+
+    if ($forceOffline || ($apiKey === '' && $type !== 'ollama')) {
+        return [
+            'mode' => 'demo',
+            'provider' => 'offline-demo',
+            'protocol' => 'demo',
+            'base_uri' => '',
+            'model' => 'support-demo',
+            'api_key' => '',
+            'timeout' => 0.0,
+            'max_retries' => 0,
+            'ai_config' => null,
+        ];
+    }
+
+    $baseUri = (string) support_env('LLM_BASE_URI', '');
+    $model = (string) support_env('LLM_MODEL', '');
+    $timeout = (float) support_env('LLM_TIMEOUT', '60');
+    $maxRetries = max(0, (int) support_env('LLM_MAX_RETRIES', '2'));
+    if ($timeout <= 0) {
+        $timeout = 60.0;
+    }
+
+    $headers = [];
+    $rawHeaders = support_env('LLM_HEADERS');
+    if ($rawHeaders !== null) {
+        $decoded = json_decode($rawHeaders, true);
+        if (! is_array($decoded)) {
+            throw new InvalidArgumentException(
+                'LLM_HEADERS 必须是 JSON 对象，例如 {"X-Tenant":"acme","X-Gateway-Signature":"sig"}'
+            );
+        }
+        foreach ($decoded as $headerName => $headerValue) {
+            if (! is_string($headerName) || trim($headerName) === '') {
+                continue;
+            }
+            $headers[$headerName] = $headerValue === null ? null : (string) $headerValue;
+        }
+    }
+
+    $provider = ['name' => 'llm', 'type' => $type, 'api_key' => $apiKey];
+    if ($type === 'anthropic') {
+        $baseUri = $baseUri !== '' ? $baseUri : 'https://api.anthropic.com/v1';
+        $model = $model !== '' ? $model : 'claude-3-5-sonnet-latest';
+    } elseif ($type === 'gemini') {
+        $baseUri = $baseUri !== '' ? $baseUri : 'https://generativelanguage.googleapis.com';
+        $model = $model !== '' ? $model : 'gemini-2.5-flash';
+    } elseif ($type === 'azure') {
+        $resource = (string) support_env('LLM_AZURE_RESOURCE', '');
+        $deployment = (string) support_env('LLM_AZURE_DEPLOYMENT', '');
+        $apiVersion = (string) support_env('LLM_AZURE_API_VERSION', '');
+        if ($baseUri === '') {
+            if ($resource === '') {
+                throw new InvalidArgumentException(
+                    'LLM_TYPE=azure 需要设置 LLM_AZURE_RESOURCE（或直接设置完整的 LLM_BASE_URI）'
+                );
+            }
+            $baseUri = 'https://'.$resource.'.openai.azure.com';
+            $provider['resource'] = $resource;
+        }
+        if ($deployment !== '') {
+            $provider['deployment'] = $deployment;
+        }
+        if ($apiVersion !== '') {
+            $provider['api_version'] = $apiVersion;
+        }
+        $model = $model !== '' ? $model : $deployment;
+        if ($model === '') {
+            throw new InvalidArgumentException('LLM_TYPE=azure 需要设置 LLM_AZURE_DEPLOYMENT 或 LLM_MODEL');
+        }
+    } elseif ($type === 'ollama') {
+        $baseUri = $baseUri !== '' ? $baseUri : 'http://127.0.0.1:11434/v1';
+        $model = $model !== '' ? $model : 'qwen2.5';
+        if ($apiKey === '') {
+            $provider['api_key'] = 'ollama';
+            $apiKey = 'ollama';
+        }
+    } elseif ($type === 'openai') {
+        $baseUri = $baseUri !== '' ? $baseUri : 'https://api.deepseek.com/v1';
+        $model = $model !== '' ? $model : 'deepseek-chat';
+    } else {
+        throw new InvalidArgumentException(
+            '不支持的 LLM_TYPE "'.$type.'"（可选 openai / anthropic / gemini / azure / ollama）'
+        );
+    }
+
+    if ($model === '') {
+        throw new InvalidArgumentException('请设置 LLM_MODEL（例如 deepseek-chat、qwen-plus、gpt-4o-mini）');
+    }
+    $provider['base_uri'] = $baseUri;
+    if ($headers !== []) {
+        $provider['headers'] = $headers;
+    }
+
+    $aiConfig = [
+        'providers' => [$provider],
+        'chain' => ['llm'],
+        'model' => $model,
+        'timeout' => $timeout,
+        'max_retries' => $maxRetries,
+        'retry_strategy' => 'exponential',
+        'retry_delay_ms' => 300,
+    ];
+
+    return [
+        'mode' => 'live',
+        'provider' => 'llm',
+        'protocol' => $type,
+        'base_uri' => $baseUri,
+        'model' => $model,
+        'api_key' => $apiKey,
+        'timeout' => $timeout,
+        'max_retries' => $maxRetries,
+        'ai_config' => $aiConfig,
+    ];
+}
+
+/**
  * 按环境变量装配服务（单进程内复用实例）。
  */
 function support_service(): SupportService
@@ -909,22 +1135,11 @@ function support_service(): SupportService
         return $service;
     }
 
-    $dataDir = getenv('SUPPORT_DATA_DIR');
-    if (! is_string($dataDir) || $dataDir === '') {
-        $dataDir = sys_get_temp_dir().'/relay-support-service';
-    }
-    $cache = new SupportFileCacheStore($dataDir);
+    $dataDir = support_env('SUPPORT_DATA_DIR', sys_get_temp_dir().'/relay-support-service');
+    $cache = new SupportFileCacheStore((string) $dataDir);
+    $config = support_llm_config();
 
-    $apiKey = getenv('LLM_API_KEY');
-    if (! is_string($apiKey) || $apiKey === '') {
-        $apiKey = getenv('DEEPSEEK_API_KEY');
-    }
-    if (! is_string($apiKey)) {
-        $apiKey = '';
-    }
-    $forceOffline = getenv('SUPPORT_OFFLINE') === '1';
-
-    if ($forceOffline || $apiKey === '') {
+    if ($config['mode'] === 'demo') {
         $provider = new SupportDemoProvider();
         $relay = (new Relay(0, 0))->addProvider($provider);
         $ai = new AI($relay, ['support-demo'], 'support-demo');
@@ -937,31 +1152,14 @@ function support_service(): SupportService
         ]);
     }
 
-    $baseUri = getenv('LLM_BASE_URI');
-    if (! is_string($baseUri) || $baseUri === '') {
-        $baseUri = 'https://api.deepseek.com/v1';
-    }
-    $model = getenv('LLM_MODEL');
-    if (! is_string($model) || $model === '') {
-        $model = 'deepseek-chat';
-    }
-
-    $ai = AI::make([
-        'providers' => [[
-            'name' => 'llm',
-            'api_key' => $apiKey,
-            'base_uri' => $baseUri,
-        ]],
-        'model' => $model,
-        'max_retries' => 2,
-        'retry_strategy' => 'exponential',
-        'retry_delay_ms' => 300,
-    ]);
+    /** @var array<string, mixed> $aiConfig */
+    $aiConfig = $config['ai_config'];
+    $ai = AI::make($aiConfig);
 
     return $service = new SupportService($ai, $cache, [
         'demo' => false,
         'provider_label' => 'llm',
-        'model' => $model,
+        'model' => (string) $config['model'],
         'knowledge_dir' => __DIR__.'/knowledge',
     ]);
 }

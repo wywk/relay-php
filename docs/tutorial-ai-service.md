@@ -33,23 +33,42 @@ curl -N -X POST http://127.0.0.1:8080/api/chat/stream \
   -d '{"session_id":"demo","message":"运费怎么算？"}'
 ```
 
-接入真实模型只需加环境变量：
+接入真实模型（照着配即可，模板已经按厂商分好组）：
 
 ```bash
-# 方式一：DeepSeek（默认 base_uri https://api.deepseek.com/v1，model deepseek-chat）
+# 1) 复制配置模板，编辑 .env 填入 key（默认 DeepSeek，其它厂商块在文件里）
+cp examples/support-service/env.example examples/support-service/.env
+
+# 2) 自检：配置 + 连通性 + 工具调用 + 完整客服链路
+php examples/support-service/check-llm.php --service
+
+# 3) 启动
+php -S 127.0.0.1:8080 examples/support-service/server.php
+```
+
+也可以直接用环境变量（覆盖 `.env`），支持 OpenAI 兼容协议、Anthropic Claude、Google Gemini、Azure OpenAI 与本地 Ollama：
+
+```bash
+# DeepSeek（默认 base_uri https://api.deepseek.com/v1，model deepseek-chat）
 DEEPSEEK_API_KEY=sk-xxx php -S 127.0.0.1:8080 examples/support-service/server.php
 
-# 方式二：任意 OpenAI 兼容服务（Qwen / OpenAI / 自建网关）
+# 任意 OpenAI 兼容服务（Qwen / OpenAI / OpenRouter / 自建网关）
 LLM_API_KEY=sk-xxx LLM_BASE_URI=https://dashscope.aliyuncs.com/compatible-mode/v1 \
 LLM_MODEL=qwen-plus php -S 127.0.0.1:8080 examples/support-service/server.php
 ```
 
 | 环境变量 | 作用 |
 | --- | --- |
-| `DEEPSEEK_API_KEY` / `LLM_API_KEY` | 配置任一即进入真实模型模式（前者优先被当作通用 key）；都为空则离线演示 |
-| `LLM_BASE_URI` / `LLM_MODEL` | 真实模型的 OpenAI 兼容端点与模型名（默认 DeepSeek） |
+| `DEEPSEEK_API_KEY` / `LLM_API_KEY` | 配置任一即进入真实模型模式（`LLM_API_KEY` 优先）；都为空则离线演示 |
+| `LLM_TYPE` | 协议：`openai`（默认）/ `anthropic` / `gemini` / `azure` / `ollama` |
+| `LLM_BASE_URI` / `LLM_MODEL` | 真实模型端点与模型名（默认 DeepSeek） |
+| `LLM_TIMEOUT` / `LLM_MAX_RETRIES` / `LLM_HEADERS` | 超时（默认 60s）、重试次数（默认 2）、额外请求头 JSON |
+| `LLM_AZURE_RESOURCE` / `LLM_AZURE_DEPLOYMENT` / `LLM_AZURE_API_VERSION` | `LLM_TYPE=azure` 用 |
 | `SUPPORT_OFFLINE=1` | 即使配了 key 也强制离线演示（调试 UI/流程时方便） |
 | `SUPPORT_DATA_DIR` | 会话/检查点/审批/缓存数据目录，默认系统临时目录 `relay-support-service` |
+| `SUPPORT_ENV_FILE` | 不用同目录 `.env` 时指定路径 |
+
+各厂商的 `base_uri` / 模型名对照表、自检脚本说明、报错排查与**在自己项目里接真实模型的最小代码**见 [接入真实模型：照着配](./connect-real-llm.md)。
 
 启动后右上角徽章会显示"离线演示模式"或"已接入模型"；`/api/health` 返回 `mode`、模型、知识段落数与待审批数量。
 
@@ -264,3 +283,4 @@ SSE 会占用一个 PHP-FPM worker 直到响应结束：为 `/api/chat/stream` �
 - [可观测性](./observability.md) — trace、成本、usage 与 OTLP 导出
 - [评测回归](./evaluation.md) — 固定用例集、基线对比与 CI 门禁
 - 配套示例代码：[`examples/support-service/`](../examples/support-service/)（`server.php` / `app.php` / `public/index.html` / `knowledge/`）
+- [接入真实模型：照着配](./connect-real-llm.md) — `env.example` 模板、12 个厂商配置表、`check-llm.php` 自检与最小接入代码

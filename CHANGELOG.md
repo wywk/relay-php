@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.16.1] - 2026-12-18
+
+### Added — 真实模型接入示例（照抄 `.env` 模板 + 自检脚本）
+
+- **`examples/support-service/env.example`**：真实模型配置模板，按厂商分好 12 个可直接取消注释的配置块（DeepSeek / 通义千问 DashScope / Moonshot Kimi / 智谱 GLM / 硅基流动 / OpenAI / OpenRouter / 火山方舟豆包 / 本地 Ollama / Anthropic Claude / Google Gemini / Azure OpenAI），附通用项（`LLM_TIMEOUT` / `LLM_MAX_RETRIES` / `LLM_HEADERS`）与服务可选项说明；复制为 `examples/support-service/.env` 填 key 即用。
+- **`examples/support-service/app.php`**：新增 `support_env_file()` / `support_load_dotenv()` / `support_env()`（极简 `.env` 解析：`KEY=value`、`export`、引号、行内注释；进程环境变量优先）与 `support_llm_config()`（统一解析并校验：`LLM_TYPE` 支持 `openai` / `anthropic` / `gemini` / `azure` / `ollama`（含 `google` 别名），按协议补默认 `base_uri` / `model`，`LLM_TYPE=ollama` 可不填 key；Azure 由 `LLM_AZURE_RESOURCE` / `LLM_AZURE_DEPLOYMENT` / `LLM_AZURE_API_VERSION` 推导端点与默认模型；`LLM_HEADERS` JSON 校验并透传自定义请求头；`LLM_TIMEOUT`（默认 60）与 `LLM_MAX_RETRIES`（默认 2）；错误信息明确指出缺哪个变量）。`support_service()` 改为复用该解析结果，`LLM_API_KEY` 优先、兼容 `DEEPSEEK_API_KEY`，原有离线演示模式行为不变。
+- **`examples/support-service/check-llm.php`**：真实模型接入自检 CLI——打印打码后的配置摘要；第 1 步 `chat` 连通性（回答 + 耗时 + token 用量）；第 2 步 `AgentRunner` 注册 `get_weather` 工具验证 function calling 真的被触发；第 3 步 `--service` 通过 `SupportService::chat()` 走知识库 `search_kb` 全链路；`--json` 机器可读；退出码 `0/1/2`；失败时按 401/403、404、429/配额、400 不支持 tools、超时、网络/SSL 等给出可操作排查提示。
+- **`docs/connect-real-llm.md`**：照着配文档——三步接入、12 家厂商 `LLM_TYPE`/`LLM_BASE_URI`/`LLM_MODEL` 速查表、完整环境变量表、自检脚本输出说明、在自己项目里接真实模型的最小 `AI::preset` / `AI::make` 代码（含 Claude/Gemini/Azure/Ollama provider 写法、企业代理由 `client` 选项配 `proxy`/`ca_bundle`）、常见报错对照表与安全提醒。`docs/tutorial-ai-service.md` 第 0 节、`docs/tutorial-ai-service.md` 与中英 README 索引/示例表同步更新。
+- **测试**：新增 `tests/SupportServiceConfigTest.php`（5 用例 / 52 断言：无 key / `SUPPORT_OFFLINE=1` 演示模式、`.env` 解析与进程环境优先级、五种协议类型映射与默认值、非法配置报错、`check-llm.php --json` 离线提示与退出码）；新增 `tests/fixtures/llm-mock-server.php` 本地 OpenAI 兼容 mock（JSON + SSE + tool_calls），用 `check-llm.php --service` 在 PHP 7.4 / 8.2 实跑通过（配置、连通性、工具调用、客服服务链路）并验证 live 模式 SSE 流式对话；全量 **813 tests / 4052 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过），文档链接 406 个 / 50 个 markdown 零失效。
+
 ## [2.16.0] - 2026-12-18
 
 ### Added — 流式延迟审批（`runResumableStreamed` + 选择性审批）+ AI 客服端到端服务教程

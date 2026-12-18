@@ -256,6 +256,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 
 - [实战教程：搭建客服助手](./docs/tutorial.md) — 端到端 11 步：RAG → 混合检索 → 精排 → 缓存 → 工具/Agent → 视觉 → 流式 → 生产 → 延迟审批（退款暂停/恢复）→ 评测回归基线对比（附可离线运行的 `examples/tutorial-support-bot.php` 与 `examples/support-bot-eval.php`）
 - [实战教程（二）：把客服机器人上线成可用的 AI 客服](./docs/tutorial-ai-service.md) — 可运行 Web 服务：聊天页 + SSE 流式 + 退款审批接口、真实 LLM 或离线演示模式、跨请求会话/检查点、知识库与工具、部署说明（`examples/support-service/`）
+- [接入真实模型：照着配](./docs/connect-real-llm.md) — 12 个厂商可直接复制的 `.env` 模板（DeepSeek / 通义 / Kimi / 智谱 / 硅基流动 / OpenAI / OpenRouter / 火山方舟 / Ollama / Claude / Gemini / Azure）、`check-llm.php` 连通性与工具调用自检、报错排查表，以及自己项目里的最小 `AI::make` 接入代码（`examples/support-service/env.example`）
 
 **网关核心**
 
@@ -322,6 +323,7 @@ composer test
 | `tutorial-support-bot.php` | 端到端客服助手：教程 11 个阶段串在一个离线脚本里（RAG、工具、审批恢复、评测回归） |
 | `support-bot-eval.php` | 离线 CLI 评测套件：客服机器人 text / rag / agent 用例 + `tools/eval.php` 基线回归 |
 | `support-service/` | 可运行的 AI 客服 Web 应用：聊天页 + SSE、search_kb / lookup_order / refund_order 工具、选择性延迟审批接口、文件持久化会话；`php -S 127.0.0.1:8080 examples/support-service/server.php` |
+| `support-service/env.example` + `check-llm.php` | 真实模型照抄配置模板（DeepSeek / 通义 / OpenAI / Claude / Gemini / Azure / Ollama 等 12 家）+ 自检 CLI（连通性、function calling、`--service` 全链路） |
 | `quickstart.php` | `AI` 门面：预设、降级链、ask / askStream / askJson / askBatch |
 | `knowledge-base.php` | 离线端到端 RAG：入库 → 检索 → 缓存 → 带依据的回答 |
 | `incremental-ingest.php` | 离线：增量入库——重复入库零调用、改一段只算一段、metadata 变更复用向量、删段清理与 reset |
