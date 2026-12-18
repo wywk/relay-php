@@ -134,6 +134,97 @@ final class StructuredOutput
     }
 
     /**
+     * Return a copy of a JSON Schema normalized for OpenAI-style strict
+     * structured outputs:
+     *
+     *  - every object schema (type: object or with properties) gets
+     *    `additionalProperties: false` when the key is absent;
+     *  - when $requireAllProperties is true, every object's `required` list is
+     *    replaced with all of its property names (strict mode rejects schemas
+     *    with properties missing from `required`);
+     *  - nested schemas under properties / items / anyOf / oneOf / allOf / not /
+     *    definitions / $defs are normalized recursively.
+     *
+     * Existing explicit additionalProperties / required values are preserved
+     * unless $requireAllProperties applies. Idempotent; non-object schemas
+     * pass through unchanged.
+     *
+     *   $schema = StructuredOutput::strictSchema($schema, true);
+     *   $data = $relay->chatJson($chain, $request, $schema);
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    public static function strictSchema(array $schema, bool $requireAllProperties = false): array
+    {
+        return self::normalizeStrictNode($schema, $requireAllProperties);
+    }
+
+    /**
+     * @param  array<string, mixed>  $node
+     * @return array<string, mixed>
+     */
+    private static function normalizeStrictNode(array $node, bool $requireAll): array
+    {
+        foreach (['properties', 'definitions', '$defs'] as $mapKey) {
+            if (! isset($node[$mapKey]) || ! is_array($node[$mapKey])) {
+                continue;
+            }
+            foreach ($node[$mapKey] as $name => $child) {
+                if (is_array($child)) {
+                    $node[$mapKey][$name] = self::normalizeStrictNode($child, $requireAll);
+                }
+            }
+        }
+
+        if (isset($node['items']) && is_array($node['items'])) {
+            if ($node['items'] === []) {
+                // keep empty items as-is
+            } elseif (array_keys($node['items']) === range(0, count($node['items']) - 1)) {
+                // Tuple form: a list of schemas.
+                foreach ($node['items'] as $i => $child) {
+                    if (is_array($child)) {
+                        $node['items'][$i] = self::normalizeStrictNode($child, $requireAll);
+                    }
+                }
+            } else {
+                $node['items'] = self::normalizeStrictNode($node['items'], $requireAll);
+            }
+        }
+
+        foreach (['anyOf', 'oneOf', 'allOf'] as $combo) {
+            if (! isset($node[$combo]) || ! is_array($node[$combo])) {
+                continue;
+            }
+            foreach ($node[$combo] as $i => $child) {
+                if (is_array($child)) {
+                    $node[$combo][$i] = self::normalizeStrictNode($child, $requireAll);
+                }
+            }
+        }
+
+        if (isset($node['not']) && is_array($node['not'])) {
+            $node['not'] = self::normalizeStrictNode($node['not'], $requireAll);
+        }
+        if (isset($node['additionalProperties']) && is_array($node['additionalProperties'])) {
+            $node['additionalProperties'] = self::normalizeStrictNode($node['additionalProperties'], $requireAll);
+        }
+
+        $isObject = (isset($node['type']) && $node['type'] === 'object')
+            || (isset($node['properties']) && is_array($node['properties']));
+        if ($isObject) {
+            if (! array_key_exists('additionalProperties', $node)) {
+                $node['additionalProperties'] = false;
+            }
+            if ($requireAll && isset($node['properties']) && is_array($node['properties'])) {
+                $node['required'] = array_keys($node['properties']);
+            }
+        }
+
+        return $node;
+    }
+
+    /**
      * @param  mixed  $value
      */
     private static function checkType($value, string $type): bool

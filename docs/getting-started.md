@@ -152,6 +152,15 @@ $data = $relay->chatJson(['deepseek'], $request, [
 echo $data['name']; // 校验通过的数组，直接用
 ```
 
+**严格模式（OpenAI `strict: true`）** 要求每个 object schema 都带 `additionalProperties: false`，并且 `properties` 里的所有键都出现在 `required` 中（否则真实网关会返回 400 `Invalid schema for response_format`）。可以用 `StructuredOutput::strictSchema()` 递归补齐，再交给 `chatJson()`：
+
+```php
+use Relay\StructuredOutput;
+
+$schema = StructuredOutput::strictSchema($schema, true); // true = required 补全为全部 properties
+$data = $relay->chatJson(['deepseek'], $request, $schema);
+```
+
 模型常把 JSON 包进 markdown 代码块、加个尾随逗号、或前后带寒暄。开启 `json_repair` 后，`chatJson()` 会**先本地清洗**（不额外调模型）、仍不合法时再把校验错误回灌给模型重问一次，全程计入同一个重试 attempt：
 
 ```php

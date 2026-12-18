@@ -60,20 +60,28 @@ interface Transport
 
 ## 四、怎么选（大多数情况：不用选）
 
-构造 Provider / Embedder / Reranker 时，第 4 个参数（`$http`）接受三种东西：
+构造 Provider / Embedder / Reranker 时，第 4 个参数（`$http`）接受四种东西：
 
 ```php
 // 1. 省略或 null → 内建 cURL，零依赖（推荐）
 new OpenAICompatibleProvider('deepseek', $key, 'https://api.deepseek.com/v1');
 
-// 2. Guzzle client → 自动包成 GuzzleTransport
+// 2. 选项数组 → 带网络选项的内建 cURL（v2.13.0：代理 / 自定义 CA / 重定向 / 超时…）
+new OpenAICompatibleProvider('deepseek', $key, $base, [
+    'proxy' => 'http://10.0.0.1:8080',
+    'ca_bundle' => '/etc/ssl/certs/corporate.pem',
+    'follow_redirects' => false,
+    'timeout' => 60,
+]);
+
+// 3. Guzzle client → 自动包成 GuzzleTransport
 new OpenAICompatibleProvider('deepseek', $key, $base, new \GuzzleHttp\Client(['timeout' => 60]));
 
-// 3. 任意 Transport 实现 → 原样使用
+// 4. 任意 Transport 实现 → 原样使用
 new OpenAICompatibleProvider('deepseek', $key, $base, new MySignedTransport());
 ```
 
-`RelayFactory` 的 `client` 配置键同理（`'client' => null` 就是内建 cURL）。解析逻辑集中在 `TransportResolver::resolve()`，`Relay\Http\Transport` 会被原样返回，`GuzzleHttp\ClientInterface` 会被包一层，`null` 变成 `CurlTransport`，其他类型直接抛 `InvalidArgumentException`——不会静默降级到某个「默认」实现上。
+`RelayFactory` 的 `client` 配置键同理（`'client' => null` 就是内建 cURL，`'client' => ['proxy' => ...]` 即选项数组）。解析逻辑集中在 `TransportResolver::resolve()`：`Relay\Http\Transport` 原样返回，**数组** 按 `CurlTransport` 网络选项构建（支持 `timeout` 键覆盖 provider 的 timeout 参数），`GuzzleHttp\ClientInterface` 包一层，`null` 变成默认 `CurlTransport`，其他类型直接抛 `InvalidArgumentException`——不会静默降级到某个「默认」实现上。数组选项对所有经 `TransportResolver` 的地方都有效：全部 Provider、embedder、reranker、Milvus / Qdrant 向量库、`OtlpTraceSink`。
 
 **选型建议**：
 
@@ -81,7 +89,43 @@ new OpenAICompatibleProvider('deepseek', $key, $base, new MySignedTransport());
 - 公司统一出口要在 HTTP 层加签名 / 审计 / mTLS → 写一个 `Transport` 实现包住内建 cURL，或直接用已有的 PSR-18 client 走 `Psr18Transport`（但要接受 `batch()` 变串行）。
 - 已经在用 Guzzle 的 handler stack，或者测试里靠 `MockHandler` 造响应 → 传 Guzzle client。
 
-## 五、超时
+## 五、cURL 网络选项（代理 / CA / TLS / 重定向，v2.13.0）
+
+`new CurlTransport($timeout, $connectTimeout, $options)` 或把选项数组直接传给上面第 2 种用法：
+
+| 键 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `proxy` | `string` | 无 | 代理 URL，如 `http://10.0.0.1:8080`、`socks5h://127.0.0.1:1080`（`CURLOPT_PROXY`） |
+| `proxy_auth` | `string` | 无 | 代理认证 `user:pass`（`CURLOPT_PROXYUSERPWD`） |
+| `verify` | `bool` | `true` | TLS 证书与主机名校验；`false` 同时关闭 `VERIFYPEER` / `VERIFYHOST`（仅自签测试环境用） |
+| `ca_bundle` | `string` | 系统 CA | 自定义 CA PEM 文件路径；**构造时校验文件存在**（`CURLOPT_CAINFO`） |
+| `follow_redirects` | `bool` | `false` | 是否跟随 3xx（`CURLOPT_FOLLOWLOCATION`） |
+| `max_redirects` | `int` | `5` | 仅 `follow_redirects=true` 时生效（`CURLOPT_MAXREDIRS`） |
+| `user_agent` | `string` | cURL 默认 | `CURLOPT_USERAGENT` |
+| `connect_timeout` | `float` | `10` | 建连超时秒数（`CURLOPT_CONNECTTIMEOUT_MS`） |
+| `timeout` | `float` | provider 的 timeout 参数 | **只在数组传参时识别**（由 `TransportResolver` 取出），覆盖整次请求超时 |
+| `curl_options` | `array<int, mixed>` | 无 | 高级逃生口：原始 `CURLOPT_* => value`，合并在 Relay 自身选项**之下**——URL、方法、请求头、回调、超时等关键项仍以 Relay 为准 |
+
+- 未知选项键、类型错误、`ca_bundle` 文件不存在都会在构造/解析阶段抛 `InvalidArgumentException`（不会静默忽略）。
+- `CurlTransport::options()` 返回生效中的规范化配置（含 `timeout` / `connect_timeout` / `verify` / `follow_redirects` / `max_redirects`），便于排查。
+- 流式（`stream()`）与并发（`sendAsync()`）共用同一 `createHandle()`，以上选项对三者一致生效。
+
+```php
+// 企业出口：代理 + 私有 CA；不改代码只改配置
+$relay = RelayFactory::fromArray([
+    'providers' => [[
+        'name' => 'deepseek', 'api_key' => $key, 'base_uri' => 'https://api.deepseek.com/v1',
+        'client' => [
+            'proxy' => 'http://proxy.corp:8080',
+            'ca_bundle' => '/etc/ssl/certs/corp-root.pem',
+            'timeout' => 60,
+        ],
+    ]],
+    'chain' => ['deepseek'],
+]);
+```
+
+## 六、超时
 
 两个超时，单位都是秒：
 
@@ -96,16 +140,16 @@ new OpenAICompatibleProvider('deepseek', $key, $base, null, 120.0);  // 长回�
 
 流式调用尤其要调大：总超时是从请求发出算到最后一个字节的，30 秒可能不够一段长输出。`curl` 的超时用毫秒设置（`CURLOPT_TIMEOUT_MS`），所以 0.5 秒这种小数也生效。
 
-## 六、不做的事
+## 七、不做的事
 
-内建的 `CurlTransport` 刻意保持简单，以下几件事它不做，理由都写在代码注释里：
+内建的 `CurlTransport` 刻意保持简单，以下默认行为可以按需用上面的选项打开，但不会自动做：
 
-- **不跟随重定向**（`CURLOPT_FOLLOWLOCATION = false`）。API 端点返回 3xx 基本意味着 `base_uri` 配错了，让调用方看到 3xx 比静默跟随更好排查。
+- **默认不跟随重定向**（`follow_redirects => false`）。API 端点返回 3xx 基本意味着 `base_uri` 配错了，让调用方看到 3xx 比静默跟随更好排查；确实需要再开。
 - **不重试**。重试是 Relay 的职责（`RetryStrategy` + 429 `Retry-After` 优先），传输层重试会和编排层重试叠成乘法。
-- **不管代理**。需要代理就在系统层配 `https_proxy`，或自己写 `Transport`。
+- **默认不配置代理**（`proxy` 选项需显式设置；未设置时由 libcurl 自身的环境变量规则决定，如 `https_proxy`）。
 - **不校验 JSON**。传输层只搬字节，解析与异常映射在 Provider 层。
 
-## 七、自定义传输
+## 八、自定义传输
 
 实现三个方法即可，不需要继承任何基类：
 
@@ -145,7 +189,7 @@ final class AuditingTransport implements \Relay\Http\Transport
 
 包住 `CurlTransport` 就同时拿到了流式与并发，这是装饰器写法相对于「实现一个 PSR-18 client」的优势。完整可运行示例见 [`examples/custom-transport.php`](../examples/custom-transport.php)。
 
-## 八、零依赖到底是什么意思
+## 九、零依赖到底是什么意思
 
 `composer.json` 的 `require` 只有两项：
 
@@ -162,7 +206,7 @@ final class AuditingTransport implements \Relay\Http\Transport
 
 验证方式不是「读 composer.json 相信它」，而是真的在只有 `relay` + `psr/log` 的环境里跑通 chat / stream / batch / streamResponse。`tests/HttpTransportTest.php` 里的流式与并发用例跑在真实 socket 上（`php -S` 与一个手写的最小并发服务器），因为这两件事用 mock 证明不了。
 
-## 九、Hyperf / Swoole 协程
+## 十、Hyperf / Swoole 协程
 
 在没有协程的运行环境里 `CurlTransport` 是同步阻塞的：一个请求占住一个 worker。Hyperf（Swoole 协程）下的接入方式：
 

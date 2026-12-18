@@ -210,7 +210,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 ## 特性
 
 - **一行接入的 `AI` 门面** — 内置 DeepSeek / 通义 / Kimi / 智谱 / 硅基流动 / OpenAI / Claude / Ollama 预设；`ask()` / `askStream()` / `askJson()` / `askBatch()` 自动记住默认链和模型，随时用 `relay()` 回到底层网关。
-- **框架无关** — HTTP 走 Relay 自己的传输层（内建 cURL，含流式与真并发），Guzzle / PSR-18 只作可选替换；日志遵循 PSR-3；不碰任何框架的服务容器。见 [HTTP 传输层](./docs/http-transport.md)。
+- **框架无关** — HTTP 走 Relay 自己的传输层（内建 cURL，含流式与真并发），Guzzle / PSR-18 只作可选替换；v2.13.0 起 `client` 可传**网络选项数组**（`proxy` / `ca_bundle` / `verify` / `follow_redirects` / `timeout` 等，适配企业出口与私有 CA）；日志遵循 PSR-3；不碰任何框架的服务容器。见 [HTTP 传输层](./docs/http-transport.md)。
 - **Laravel / Symfony 桥接** — 数组配置驱动，ServiceProvider / Bundle 薄壳注册，框架类依赖走 suggest 不强制安装。
 - **一家协议，多家模型** — 凡是兼容 OpenAI `/chat/completions` 的厂商都能接：OpenAI、DeepSeek、通义、Moonshot、智谱、本地 Ollama/vLLM；也内置 Anthropic Messages（Claude 全系）、**Google Gemini 原生协议**（流式、工具调用、多模态、推理/usage 映射）与 **Azure OpenAI 预设**（部署 URL + `api-version` + `api-key`）。所有 provider 支持自定义 `headers`（企业网关签名、租户路由），大小写不敏感覆盖默认头、`null` 移除默认头。见 [Provider 接入](./docs/providers.md)。
 - **零 key 本地闭环（Ollama）** — `AI::ollama()` / `RelayFactory::ollama()` 无需 key 即可对话；`OllamaEmbedder` 同时兼容原生 `/api/embed` 与 OpenAI `/v1/embeddings`，生成、向量化、RAG 全部离线免费。见 [Ollama 文档](./docs/ollama.md)。
@@ -222,7 +222,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - **熔断器（可选）** — 连续失败达到阈值后自动摘除故障 provider，冷却期后试探恢复，避免每次请求都白等重试耗尽。可选把状态持久化到任意 `CacheStore`（Redis / Laravel / …），让熔断跨请求存活、扛住 PHP-FPM 每请求重建 Relay；`max_retry_after_ms` 给异常的 429 提示封顶。见[可靠性文档](./docs/reliability.md)。
 - **ThinkPHP 兼容** — 支持 TP 6.x / 8.x（PHP 7.4+），内置 think\Log 的 PSR-3 桥接适配器。
 - **流式输出** — SSE 解析产出 `StreamDelta`，首个块前支持重试/降级，开始输出后不重放。`streamResponse()` 在照常 yield 每个增量的同时，把整条流折成终态 `ChatResponse`（全量文本、usage、装配好的工具调用）。
-- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级。可选 `json_repair` 先本地清洗（剥代码块 / 去尾随逗号 / 去寒暄，不额外调模型），仍不合法再把校验错误回灌重问，全程计入同一个 attempt。
+- **结构化输出** — JSON Schema 约束模型输出，坏 JSON / 校验失败自动重试降级；`StructuredOutput::strictSchema()` 递归补全 OpenAI strict 模式要求的 `additionalProperties: false` 与 `required`（v2.13.0）。可选 `json_repair` 先本地清洗（剥代码块 / 去尾随逗号 / 去寒暄，不额外调模型），仍不合法再把校验错误回灌重问，全程计入同一个 attempt。
 - **Function calling / tools** — 协议中立的 `Tool` / `ToolCall` DTO；Relay 只传输调用意图，执行权在你的应用。OpenAI tools 和 Anthropic tool use 双协议支持，含流式：`ToolCallAssembler` 把分块到达的参数碎片拼成完整调用。
 - **细分异常体系** — HTTP / 鉴权 / 限流 / 超时 / 5xx 各有独立的 `ProviderException` 子类，携带状态码、request id 与 `Retry-After`；429 重试会按服务端指定时间等待；上下文超长单独归类为 `ContextLengthException`。
 - **上下文超长自动裁剪** — provider 报 prompt 超长（OpenAI / Anthropic / 国产网关常见文案）时，`autoTrim()` 保留 system 与工具调用/结果对、成组减半历史并立即重试同一 provider；不盲目重试超长请求、不计熔断，裁剪不可行时直接降级下一个 provider。可用自定义 `trimmer`（如 `MessageWindow::fitTokens`），`chat()` / `stream()`（首块前）/ `chatJson()` 生效，trace 记 `context_trim`。
@@ -262,7 +262,7 @@ $result = $agent->run('北京天气？');    // answer / stopReason / turns / to
 - [快速上手指南](./docs/getting-started.md) — 从安装到生产配置的完整路径，含常见问题排查表
 - [配置参考](./docs/configuration.md) — `RelayFactory` / `config/relay.php` 全部配置键
 - [Provider 接入](./docs/providers.md) — OpenAI-compatible / Anthropic / Gemini 原生 / Azure OpenAI / Ollama；自定义请求头与协议映射
-- [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、超时、自定义传输
+- [HTTP 传输层](./docs/http-transport.md) — 三方法传输契约、cURL / Guzzle / PSR-18 三实现对比、cURL 网络选项（代理 / CA / TLS / 重定向）、超时、自定义传输
 - [升级到 v2](./UPGRADING.md) — Guzzle 变成可选后有哪些变化，四类需要动手的情况
 - [可靠性（异常 / 重试）](./docs/reliability.md) — 细分异常体系、429 Retry-After（可设上限）、linear / exponential 重试策略、熔断状态跨请求持久化、上下文超长自动裁剪
 - [对话级响应缓存](./docs/response-cache.md) — `ResponseCache` 精确匹配缓存：键规则、命中语义、fail-open、与 Guard/trace 的关系、边界；v2.8.0 的 chatJson / stream 回放 / 批量失效

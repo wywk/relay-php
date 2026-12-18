@@ -90,7 +90,7 @@ RAG 侧还有四个独立构建器（同样不进 `fromArray()`）：`semanticRe
 | `query` | `array` | | 追加到请求 URL 的查询参数（`openai`/`ollama`），如 `['api-version' => '...']` |
 | `anthropic_version` | `string` | | `anthropic` 专用，默认 `2023-06-01` |
 | `resource` / `deployment` / `api_version` | `string` | | `azure` 专用：资源名（拼 `https://<resource>.openai.azure.com`）、部署名、`api-version`（默认 `2024-10-21`） |
-| `client` | `Transport\|ClientInterface` | | 自定义 HTTP 客户端：任意 `Relay\Http\Transport`、Guzzle client 或 PSR-18 client；省略时用内建 cURL 传输（零依赖，含流式与并发），见 [http-transport.md](./http-transport.md) |
+| `client` | `Transport\|array\|ClientInterface` | | 自定义 HTTP 客户端：任意 `Relay\Http\Transport`、Guzzle client、PSR-18 client，或 **cURL 网络选项数组**（`proxy` / `ca_bundle` / `verify` / `follow_redirects` / `timeout` / `curl_options` 等，v2.13.0）；省略时用内建 cURL。见 [http-transport.md](./http-transport.md) |
 
 被 OpenAI-compatible 协议覆盖的服务：OpenAI、DeepSeek、通义（DashScope compatible-mode）、Moonshot、智谱、本地 Ollama / vLLM；另有 `type => 'azure'` 预设（Azure OpenAI）。原生协议支持 Anthropic Messages（`anthropic`）与 Google Gemini（`gemini`），均支持流式与工具调用。
 
@@ -326,3 +326,24 @@ $kb->ingest($loader->load('/path/to/docs'));
 ```
 
 `cache` 的数组形态：`store`（CacheStore 实例或 `CacheStoreFactory` 规格，必填）、`ttl`（秒，null 不过期）、`prefix`（默认 `relay:embedding:`）、`namespace`（默认取 embedder 的 `cacheNamespace()` / `name()`）、`logger`（PSR-3）。行为、fail-open 与 `ReliableEmbedder` 组合顺序见 [docs/rag/embeddings.md](./rag/embeddings.md#八缓存包装cachedembeddev2120)。
+
+## cURL 传输网络选项（v2.13.0）
+
+任意接受 `client` 的地方（provider / embedder / Cohere reranker / Milvus·Qdrant 向量库 / OTLP sink）都可以传选项数组，构建带网络选项的内建 `CurlTransport`：
+
+```php
+'client' => [
+    'proxy' => 'http://10.0.0.1:8080',       // 代理 URL（支持 socks5h://）
+    'proxy_auth' => 'user:pass',              // 可选：代理认证
+    'verify' => true,                         // TLS 证书/主机校验，默认 true
+    'ca_bundle' => '/etc/ssl/certs/ca.pem',   // 自定义 CA PEM（构造时校验存在）
+    'follow_redirects' => false,              // 默认 false
+    'max_redirects' => 5,
+    'connect_timeout' => 10,                  // 建连秒数
+    'timeout' => 60,                          // 覆盖 provider 的 timeout 参数
+    'user_agent' => 'my-app/1.0',
+    'curl_options' => [CURLOPT_TCP_KEEPALIVE => 1],   // 高级逃生口
+],
+```
+
+完整选项表与校验规则见 [docs/http-transport.md](./http-transport.md#五curl-网络选项代理--ca--tls--重定向v2130)。

@@ -19,6 +19,13 @@ $flushAll = static function (): void {
     flush();
 };
 
+if ($path === '/redirect') {
+    http_response_code(302);
+    header('Location: /echo');
+
+    return;
+}
+
 if ($path === '/fail') {
     http_response_code(429);
     header('Content-Type: application/json');

@@ -19,6 +19,14 @@ use Relay\Async\PromiseInterface;
  *
  * Timeouts are in seconds. A request-level value of 0 falls back to the
  * transport default, so providers can leave it unset.
+ *
+ * Network options (third constructor argument, also accepted as an array in
+ * place of a client via TransportResolver):
+ *   proxy (string URL), proxy_auth (string "user:pass"), verify (bool, default
+ *   true), ca_bundle (path to a PEM file), follow_redirects (bool, default
+ *   false), max_redirects (int, default 5), user_agent (string),
+ *   connect_timeout (seconds), curl_options (array<int, mixed> raw CURLOPT_*
+ *   values merged underneath Relay's own options).
  */
 final class CurlTransport implements Transport
 {
@@ -27,6 +35,30 @@ final class CurlTransport implements Transport
 
     /** @var float */
     private float $connectTimeout;
+
+    /** @var ?string */
+    private ?string $proxy = null;
+
+    /** @var ?string */
+    private ?string $proxyAuth = null;
+
+    /** @var bool */
+    private bool $verify = true;
+
+    /** @var ?string */
+    private ?string $caBundle = null;
+
+    /** @var bool */
+    private bool $followRedirects = false;
+
+    /** @var int */
+    private int $maxRedirects = 5;
+
+    /** @var ?string */
+    private ?string $userAgent = null;
+
+    /** @var array<int, mixed> raw cURL options merged underneath Relay's own */
+    private array $rawCurlOptions = [];
 
     /** @var resource|\CurlMultiHandle|null shared handle for concurrent requests */
     private $multi;
@@ -37,7 +69,10 @@ final class CurlTransport implements Transport
     /** @var int */
     private int $sequence = 0;
 
-    public function __construct(float $timeout = 30.0, float $connectTimeout = 10.0)
+    /**
+     * @param array<string, mixed> $options network options, see the class docblock
+     */
+    public function __construct(float $timeout = 30.0, float $connectTimeout = 10.0, array $options = [])
     {
         if (! function_exists('curl_init')) {
             throw new TransportException('The curl extension is required by CurlTransport.');
@@ -45,6 +80,122 @@ final class CurlTransport implements Transport
 
         $this->timeout = $timeout > 0 ? $timeout : 30.0;
         $this->connectTimeout = $connectTimeout > 0 ? $connectTimeout : 10.0;
+        $this->applyOptions($options);
+    }
+
+    /**
+     * Normalized network options in effect (for diagnostics / tests).
+     *
+     * @return array<string, mixed>
+     */
+    public function options(): array
+    {
+        $out = [
+            'timeout' => $this->timeout,
+            'connect_timeout' => $this->connectTimeout,
+            'verify' => $this->verify,
+            'follow_redirects' => $this->followRedirects,
+            'max_redirects' => $this->maxRedirects,
+        ];
+        if ($this->proxy !== null) {
+            $out['proxy'] = $this->proxy;
+        }
+        if ($this->proxyAuth !== null) {
+            $out['proxy_auth'] = $this->proxyAuth;
+        }
+        if ($this->caBundle !== null) {
+            $out['ca_bundle'] = $this->caBundle;
+        }
+        if ($this->userAgent !== null) {
+            $out['user_agent'] = $this->userAgent;
+        }
+        if ($this->rawCurlOptions !== []) {
+            $out['curl_options'] = $this->rawCurlOptions;
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function applyOptions(array $options): void
+    {
+        $allowed = [
+            'proxy', 'proxy_auth', 'verify', 'ca_bundle', 'follow_redirects',
+            'max_redirects', 'user_agent', 'connect_timeout', 'curl_options',
+        ];
+        $unknown = array_values(array_diff(array_keys($options), $allowed));
+        if ($unknown !== []) {
+            throw new \InvalidArgumentException(sprintf(
+                'CurlTransport: unknown option(s) "%s" (allowed: %s).',
+                implode('", "', $unknown),
+                implode(', ', $allowed)
+            ));
+        }
+
+        if (array_key_exists('proxy', $options)) {
+            if (! is_string($options['proxy']) || trim($options['proxy']) === '') {
+                throw new \InvalidArgumentException('CurlTransport option "proxy" must be a non-empty URL string.');
+            }
+            $this->proxy = trim($options['proxy']);
+        }
+        if (array_key_exists('proxy_auth', $options)) {
+            if (! is_string($options['proxy_auth']) || $options['proxy_auth'] === '') {
+                throw new \InvalidArgumentException('CurlTransport option "proxy_auth" must be a non-empty "user:pass" string.');
+            }
+            $this->proxyAuth = $options['proxy_auth'];
+        }
+        if (array_key_exists('verify', $options)) {
+            if (! is_bool($options['verify'])) {
+                throw new \InvalidArgumentException('CurlTransport option "verify" must be a boolean.');
+            }
+            $this->verify = $options['verify'];
+        }
+        if (array_key_exists('ca_bundle', $options)) {
+            if (! is_string($options['ca_bundle']) || $options['ca_bundle'] === '') {
+                throw new \InvalidArgumentException('CurlTransport option "ca_bundle" must be a path to a PEM file.');
+            }
+            if (! is_file($options['ca_bundle'])) {
+                throw new \InvalidArgumentException(sprintf('CurlTransport option "ca_bundle" file not found: %s', $options['ca_bundle']));
+            }
+            $this->caBundle = $options['ca_bundle'];
+        }
+        if (array_key_exists('follow_redirects', $options)) {
+            if (! is_bool($options['follow_redirects'])) {
+                throw new \InvalidArgumentException('CurlTransport option "follow_redirects" must be a boolean.');
+            }
+            $this->followRedirects = $options['follow_redirects'];
+        }
+        if (array_key_exists('max_redirects', $options)) {
+            if (! is_int($options['max_redirects']) || $options['max_redirects'] < 0) {
+                throw new \InvalidArgumentException('CurlTransport option "max_redirects" must be a non-negative integer.');
+            }
+            $this->maxRedirects = $options['max_redirects'];
+        }
+        if (array_key_exists('user_agent', $options)) {
+            if (! is_string($options['user_agent']) || trim($options['user_agent']) === '') {
+                throw new \InvalidArgumentException('CurlTransport option "user_agent" must be a non-empty string.');
+            }
+            $this->userAgent = $options['user_agent'];
+        }
+        if (array_key_exists('connect_timeout', $options)) {
+            if (! is_numeric($options['connect_timeout']) || (float) $options['connect_timeout'] <= 0) {
+                throw new \InvalidArgumentException('CurlTransport option "connect_timeout" must be a positive number of seconds.');
+            }
+            $this->connectTimeout = (float) $options['connect_timeout'];
+        }
+        if (array_key_exists('curl_options', $options)) {
+            if (! is_array($options['curl_options'])) {
+                throw new \InvalidArgumentException('CurlTransport option "curl_options" must be an array of CURLOPT_* => value.');
+            }
+            foreach ($options['curl_options'] as $key => $value) {
+                if (! is_int($key)) {
+                    throw new \InvalidArgumentException('CurlTransport option "curl_options" keys must be integer CURLOPT_* constants.');
+                }
+            }
+            $this->rawCurlOptions = $options['curl_options'];
+        }
     }
 
     public function __destruct()
@@ -349,13 +500,29 @@ final class CurlTransport implements Transport
             CURLOPT_URL => $request->uri(),
             CURLOPT_CUSTOMREQUEST => $request->method(),
             CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_FOLLOWLOCATION => $this->followRedirects,
             CURLOPT_TIMEOUT_MS => (int) round($timeout * 1000),
             CURLOPT_CONNECTTIMEOUT_MS => (int) round($connectTimeout * 1000),
             CURLOPT_ENCODING => '',
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_SSL_VERIFYPEER => $this->verify,
+            CURLOPT_SSL_VERIFYHOST => $this->verify ? 2 : 0,
         ];
+
+        if ($this->followRedirects) {
+            $options[CURLOPT_MAXREDIRS] = $this->maxRedirects;
+        }
+        if ($this->proxy !== null) {
+            $options[CURLOPT_PROXY] = $this->proxy;
+        }
+        if ($this->proxyAuth !== null) {
+            $options[CURLOPT_PROXYUSERPWD] = $this->proxyAuth;
+        }
+        if ($this->caBundle !== null) {
+            $options[CURLOPT_CAINFO] = $this->caBundle;
+        }
+        if ($this->userAgent !== null) {
+            $options[CURLOPT_USERAGENT] = $this->userAgent;
+        }
 
         $body = $request->body();
         if ($body !== null) {
@@ -363,7 +530,9 @@ final class CurlTransport implements Transport
         }
 
         $ch = curl_init();
-        curl_setopt_array($ch, $options + $extraOptions);
+        // Raw escape-hatch options go first: anything Relay sets above (URL,
+        // method, headers, callbacks, timeouts) still wins.
+        curl_setopt_array($ch, array_replace($this->rawCurlOptions, $options, $extraOptions));
 
         return $ch;
     }

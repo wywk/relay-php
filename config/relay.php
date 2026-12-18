@@ -23,6 +23,9 @@ return [
         //     'api_key' => env('ANTHROPIC_API_KEY', ''),
         //     'base_uri' => 'https://api.anthropic.com/v1',
         // ],
+        // v2.13.0: network options for the built-in cURL transport (proxy / private CA / redirects):
+        // 'client' => ['proxy' => 'http://10.0.0.1:8080', 'ca_bundle' => '/etc/ssl/certs/corp.pem',
+        //              'verify' => true, 'follow_redirects' => false, 'timeout' => 60],
         // Local Ollama (OpenAI-compatible /v1; no api_key required):
         // [
         //     'name' => 'ollama',

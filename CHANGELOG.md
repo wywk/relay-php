@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.13.0] - 2026-12-18
+
+### Added — cURL 传输网络选项 + strict JSON Schema 助手
+
+- **`CurlTransport` 网络选项**（构造第三参 `array $options`）：`proxy`、`proxy_auth`、`verify`（默认 true）、`ca_bundle`（构造时校验文件存在）、`follow_redirects`（默认 false）、`max_redirects`（默认 5）、`user_agent`、`connect_timeout`、`curl_options`（原始 `CURLOPT_*` 逃生口，合并在 Relay 自身选项之下，URL/方法/头/回调/超时仍以 Relay 为准）。未知键、类型错误、不存在的 CA 文件在构造阶段抛 `InvalidArgumentException`；新增 `options()` 返回生效中的规范化配置。`send()` / `stream()` / `sendAsync()` 共用 `createHandle()`，选项三者一致生效。
+- **`TransportResolver::resolve()` 接受数组**：`['timeout' => 60, 'proxy' => ..., 'ca_bundle' => ..., ...]` 按 `CurlTransport` 选项构建；数组里的 `timeout` 覆盖 provider 的 timeout 参数，其余透传。所有经 resolver 的组件（全部 Provider、embedder、`CohereReranker`、`MilvusVectorStore`、`QdrantVectorStore`、`OtlpTraceSink`）自动支持在 `client` 配置中传选项数组，例如企业出口代理 + 私有 CA；错误消息同步更新。
+- **`StructuredOutput::strictSchema(array $schema, bool $requireAllProperties = false): array`**：递归为 object schema 补 `additionalProperties: false`（已有显式值保留），`$requireAllProperties = true` 时把每个 object 的 `required` 补全为全部 properties；遍历 `properties` / `definitions` / `$defs` / `items`（单 schema 与元组）/ `anyOf` / `oneOf` / `allOf` / `not` / 嵌套 `additionalProperties`；幂等、非 object schema 原样返回。解决真实网关（OpenAI strict）因缺少 `additionalProperties: false` / 未全列 `required` 返回 400 的问题。
+- **测试与文档**：新增 `tests/TransportOptionsTest.php`（4 用例 / 26 断言：默认 302 → `follow_redirects` 跟随到 200、resolver 数组归一化与 `timeout` 覆盖、Provider 与 `RelayFactory` 数组 `client` 走本地 fixture 端到端、13 组非法选项报错）与 `tests/StructuredSchemaTest.php`（4 用例 / 22 断言：递归 `additionalProperties`、`requireAllProperties`、幂等、与 `chatJson()` 端到端）；`tests/fixtures/http-router.php` 新增 `/redirect`。`docs/http-transport.md` 新增第五节 cURL 网络选项（原五~九顺延为六~十）并更新「不做的事」表述；`docs/configuration.md` 的 `client` 行与新章节、`docs/getting-started.md` 结构化输出 strict 提示、`config/relay.php` 注释、中英 README 同步。全量 **776 tests / 3377 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）。
+
 ## [2.12.0] - 2026-12-17
 
 ### Added — RAG 增量入库 + 向量缓存
