@@ -6,6 +6,8 @@ namespace Relay;
 
 use Psr\Log\LoggerInterface;
 use Relay\Cache\ResponseCache;
+use Relay\Contracts\ResponseCacheInterface;
+use Relay\Cache\SemanticResponseCache;
 use Relay\Contracts\CacheStore;
 use Relay\Contracts\EmbeddingProvider;
 use Relay\Contracts\DocumentLoader as DocumentLoaderContract;
@@ -92,7 +94,7 @@ use Relay\Retry\LinearRetryStrategy;
  *     'max_retry_after_ms' => 0,               // 0 = unlimited; clamps a server's Retry-After hint
  *     'json_repair' => false,                  // true | ['repair_prompt'=>true,'max_repair_attempts'=>1,'trailing_commas'=>true,...]
  *     'auto_trim' => false,                    // true | ['max_attempts'=>2,'trimmer'=>callable]: shrink history on context-length errors
- *     'response_cache' => null,                // ResponseCache | CacheStore | ['store'=>CacheStoreFactory spec,'ttl'=>3600,'prefix'=>'relay.response.','allow_any_temperature'=>false,'chat_json'=>false,'stream'=>false,'stream_replay_chunk_size'=>200]
+ *     'response_cache' => null,                // ResponseCache|SemanticResponseCache|CacheStore|['store'=>CacheStoreFactory spec,'ttl'=>3600,'prefix'=>'relay.response.','allow_any_temperature'=>false,'chat_json'=>false,'stream'=>false,'stream_replay_chunk_size'=>200,'semantic'=>['embedder'=>..., 'vector_store'=>..., 'threshold'=>0.93, 'top_k'=>3, 'ttl'=>3600, ...]]
  *     'guards' => [                            // call-level guards: rate limiting / spend caps
  *         ['type' => 'rate_limit', 'capacity' => 10, 'refill_per_second' => 1.0,
  *          'store' => ['type' => 'redis', ...], 'per_model' => false],
@@ -1556,16 +1558,22 @@ final class RelayFactory
     }
 
     /**
-     * Build a ResponseCache from an instance, a bare CacheStore or a config array.
+     * Build a response cache from an instance, a bare CacheStore or a config array.
      *
      * Config array keys: store (CacheStoreFactory spec, default auto-detect),
-     * ttl (int|null, default 3600), prefix (string), allow_any_temperature (bool).
+     * ttl (int|null, default 3600), prefix (string), allow_any_temperature (bool),
+     * chat_json (bool), stream (bool), stream_replay_chunk_size (int).
+     *
+     * Add a nested "semantic" array to wrap the exact cache in
+     * SemanticResponseCache: ['embedder' => EmbeddingProvider|embedder config,
+     * 'vector_store' => VectorStore|'memory'|vector store config, 'threshold',
+     * 'top_k', 'ttl', 'namespace', 'max_query_chars', 'allow_tools', ...].
      *
      * @param mixed $spec
      */
-    private static function buildResponseCache($spec): ResponseCache
+    private static function buildResponseCache($spec): ResponseCacheInterface
     {
-        if ($spec instanceof ResponseCache) {
+        if ($spec instanceof ResponseCacheInterface) {
             return $spec;
         }
         if ($spec instanceof CacheStore) {
@@ -1575,12 +1583,39 @@ final class RelayFactory
             $spec = [];
         }
         if (! is_array($spec)) {
-            throw new RelayException('Relay config error: "response_cache" must be a ResponseCache instance, a CacheStore or a config array.');
+            throw new RelayException('Relay config error: "response_cache" must be a ResponseCacheInterface instance, a CacheStore or a config array.');
+        }
+
+        $semanticSpec = null;
+        if (array_key_exists('semantic', $spec) && $spec['semantic'] !== null && $spec['semantic'] !== false) {
+            if (! is_array($spec['semantic'])) {
+                throw new RelayException('Relay config error: response_cache "semantic" must be a config array.');
+            }
+            $semanticSpec = $spec['semantic'];
+            unset($spec['semantic']);
         }
 
         $storeSpec = array_key_exists('store', $spec) ? $spec['store'] : null;
         unset($spec['store']);
 
-        return new ResponseCache(CacheStoreFactory::create($storeSpec), $spec);
+        $exact = new ResponseCache(CacheStoreFactory::create($storeSpec), $spec);
+        if ($semanticSpec === null) {
+            return $exact;
+        }
+
+        $embedderSpec = $semanticSpec['embedder'] ?? null;
+        if ($embedderSpec instanceof EmbeddingProvider) {
+            $embedder = $embedderSpec;
+        } elseif (is_array($embedderSpec)) {
+            $embedder = self::embedder($embedderSpec);
+        } else {
+            throw new RelayException(
+                'Relay config error: response_cache "semantic" requires "embedder" (an EmbeddingProvider or a config array).'
+            );
+        }
+        $vectorStore = self::buildVectorStore($semanticSpec['vector_store'] ?? null);
+        unset($semanticSpec['embedder'], $semanticSpec['vector_store']);
+
+        return new SemanticResponseCache($exact, $embedder, $vectorStore, $semanticSpec);
     }
 }

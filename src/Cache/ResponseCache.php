@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Relay\Cache;
 
 use Relay\Contracts\CacheStore;
+use Relay\Contracts\ResponseCacheInterface;
 use Relay\DTO\ChatRequest;
 use Relay\DTO\ChatResponse;
 use Relay\DTO\ToolCall;
@@ -42,7 +43,7 @@ use Relay\DTO\Usage;
  * cache / ArrayCache ...), so a cached answer is shared across processes when
  * the store is shared — see docs/response-cache.md.
  */
-final class ResponseCache
+final class ResponseCache implements ResponseCacheInterface
 {
     private const DEFAULT_PREFIX = 'relay.response.';
 
@@ -100,6 +101,11 @@ final class ResponseCache
     public function prefix(): string
     {
         return $this->prefix;
+    }
+
+    public function lastHitInfo(): array
+    {
+        return ['source' => 'exact'];
     }
 
     public function chatJsonEnabled(): bool
@@ -176,7 +182,7 @@ final class ResponseCache
         }
 
         try {
-            return self::decode($raw);
+            return ResponsePayload::decode($raw);
         } catch (\Throwable $e) {
             return null;
         }
@@ -194,7 +200,7 @@ final class ResponseCache
         }
 
         $key = $this->key($chain, $request);
-        $this->store->set($key, self::encode($response), $this->ttlSeconds);
+        $this->store->set($key, ResponsePayload::encode($response), $this->ttlSeconds);
         $this->recordIndex($key, 'chat', $response->model !== '' ? $response->model : $request->model, $chain);
     }
 
@@ -221,7 +227,7 @@ final class ResponseCache
         try {
             return [
                 'data' => $raw['data'],
-                'response' => self::decode($raw['response']),
+                'response' => ResponsePayload::decode($raw['response']),
             ];
         } catch (\Throwable $e) {
             return null;
@@ -244,7 +250,7 @@ final class ResponseCache
         $key = $this->chatJsonKey($chain, $request);
         $this->store->set($key, [
             'data' => $data,
-            'response' => self::encode($response),
+            'response' => ResponsePayload::encode($response),
         ], $this->ttlSeconds);
         $this->recordIndex($key, 'chat_json', $response->model !== '' ? $response->model : $request->model, $chain);
     }
@@ -349,7 +355,7 @@ final class ResponseCache
      */
     private function keyFromPayload(array $payload): string
     {
-        $encoded = json_encode(self::canonicalize($payload), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $encoded = json_encode(ResponsePayload::canonicalize($payload), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($encoded === false) {
             $encoded = serialize($payload);
         }
@@ -423,123 +429,5 @@ final class ResponseCache
         } catch (\Throwable $e) {
             // best-effort
         }
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private static function encode(ChatResponse $response): array
-    {
-        $toolCalls = [];
-        foreach ($response->toolCalls as $call) {
-            $toolCalls[] = [
-                'id' => $call->id,
-                'name' => $call->name,
-                'arguments' => $call->arguments,
-            ];
-        }
-
-        $usage = null;
-        if ($response->usage !== null) {
-            $u = $response->usage;
-            $usage = [
-                'prompt_tokens' => $u->promptTokens,
-                'completion_tokens' => $u->completionTokens,
-                'total_tokens' => $u->totalTokens,
-                'prompt_tokens_details' => ['cached_tokens' => $u->cachedTokens],
-                'cache_creation_input_tokens' => $u->cacheWriteTokens,
-                'completion_tokens_details' => ['reasoning_tokens' => $u->reasoningTokens],
-            ];
-        }
-
-        return [
-            'content' => $response->content,
-            'model' => $response->model,
-            'provider' => $response->provider,
-            'usage' => $usage,
-            'request_id' => $response->requestId,
-            'tool_calls' => $toolCalls,
-            'finish_reason' => $response->finishReason,
-            'reasoning' => $response->reasoning,
-        ];
-    }
-
-    /**
-     * @param array<string, mixed> $data
-     */
-    private static function decode(array $data): ChatResponse
-    {
-        if (! isset($data['content'], $data['model']) || ! is_string($data['content']) || ! is_string($data['model'])) {
-            throw new \RuntimeException('Malformed cached response.');
-        }
-
-        $usage = isset($data['usage']) && is_array($data['usage'])
-            ? Usage::fromArray($data['usage'])
-            : null;
-
-        $toolCalls = [];
-        if (isset($data['tool_calls']) && is_array($data['tool_calls'])) {
-            foreach ($data['tool_calls'] as $call) {
-                if (is_array($call)) {
-                    $toolCalls[] = new ToolCall(
-                        (string) ($call['id'] ?? ''),
-                        (string) ($call['name'] ?? ''),
-                        (string) ($call['arguments'] ?? '')
-                    );
-                }
-            }
-        }
-
-        return new ChatResponse(
-            $data['content'],
-            $data['model'],
-            isset($data['provider']) && is_string($data['provider']) ? $data['provider'] : null,
-            $usage,
-            isset($data['request_id']) && is_string($data['request_id']) ? $data['request_id'] : null,
-            $toolCalls,
-            isset($data['finish_reason']) && is_string($data['finish_reason']) ? $data['finish_reason'] : null,
-            isset($data['reasoning']) && is_string($data['reasoning']) ? $data['reasoning'] : null
-        );
-    }
-
-    /**
-     * Recursively sort associative arrays while preserving list order, so
-     * ['a' => 1, 'b' => 2] and ['b' => 2, 'a' => 1] hash to the same key.
-     *
-     * @param mixed $value
-     * @return mixed
-     */
-    private static function canonicalize($value)
-    {
-        if (! is_array($value)) {
-            return $value;
-        }
-
-        $isList = true;
-        $expected = 0;
-        foreach ($value as $key => $ignored) {
-            if ($key !== $expected) {
-                $isList = false;
-                break;
-            }
-            $expected++;
-        }
-
-        if ($isList) {
-            $list = [];
-            foreach ($value as $item) {
-                $list[] = self::canonicalize($item);
-            }
-
-            return $list;
-        }
-
-        ksort($value);
-        $map = [];
-        foreach ($value as $key => $item) {
-            $map[$key] = self::canonicalize($item);
-        }
-
-        return $map;
     }
 }

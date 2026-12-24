@@ -8,7 +8,7 @@ use Relay\Async\Promise;
 use Relay\Async\PromiseInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
-use Relay\Cache\ResponseCache;
+use Relay\Contracts\ResponseCacheInterface;
 use Relay\Context\MessageWindow;
 use Relay\Contracts\AsyncProvider;
 use Relay\Contracts\CacheStore;
@@ -89,8 +89,8 @@ final class Relay
     /** @var array{max_attempts: int, trimmer: callable|null}|null auto-trim policy; null = disabled */
     private ?array $autoTrim = null;
 
-    /** @var ResponseCache|null exact-match cache for chat() responses */
-    private ?ResponseCache $responseCache = null;
+    /** @var ResponseCacheInterface|null exact or semantic response cache for chat() responses */
+    private ?ResponseCacheInterface $responseCache = null;
 
     public function __construct(
         int $maxRetries = 2,
@@ -238,14 +238,17 @@ final class Relay
     }
 
     /**
-     * Serve eligible {@see chat()} calls from an exact-match response cache
-     * instead of calling a provider. A cache hit skips guards and upstream
-     * calls entirely (zero spend) and records a `cache_hit` trace event.
+     * Serve eligible {@see chat()} calls from a response cache instead of
+     * calling a provider: an exact-match {@see ResponseCache} or a
+     * {@see \Relay\Cache\SemanticResponseCache} wrapper (exact hit first,
+     * then embedding similarity). A cache hit skips guards and upstream calls
+     * entirely (zero spend) and records a `cache_hit` trace event (with
+     * source=exact|semantic and similarity when available).
      *
      * Cache store failures are fail-open: they are logged as
      * `relay.cache.error` and the request proceeds to the providers.
      */
-    public function responseCache(ResponseCache $cache): self
+    public function responseCache(ResponseCacheInterface $cache): self
     {
         $this->responseCache = $cache;
 
@@ -353,6 +356,29 @@ final class Relay
         }
 
         return true;
+    }
+
+    /**
+     * Metadata of the cache hit that just resolved (exact vs semantic and
+     * similarity when available), forwarded to trace events and logs.
+     *
+     * @return array<string, mixed>
+     */
+    private function cacheHitMeta(): array
+    {
+        if ($this->responseCache === null) {
+            return [];
+        }
+        $info = $this->responseCache->lastHitInfo();
+        $meta = [];
+        if (isset($info['source']) && is_string($info['source']) && $info['source'] !== '') {
+            $meta['source'] = $info['source'];
+        }
+        if (isset($info['similarity']) && is_numeric($info['similarity'])) {
+            $meta['similarity'] = (float) $info['similarity'];
+        }
+
+        return $meta;
     }
 
     /**
@@ -671,15 +697,16 @@ final class Relay
             $cached = $this->readCachedResponse($chainNames, $request);
             if ($cached !== null) {
                 $model = $cached->model !== '' ? $cached->model : $request->model;
+                $hitMeta = $this->cacheHitMeta();
                 if ($trace !== null) {
-                    $trace->recordCacheHit($cached->provider, $model);
+                    $trace->recordCacheHit($cached->provider, $model, $hitMeta);
                     $trace->finishOk('cache', $cached->finishReason, null, $model);
                 }
                 $this->fireTraceHooks($trace);
-                $this->logger->info('relay.cache.hit', [
+                $this->logger->info('relay.cache.hit', array_merge([
                     'model' => $model,
                     'provider' => $cached->provider,
-                ]);
+                ], $hitMeta));
 
                 return $cached;
             }
@@ -916,16 +943,17 @@ final class Relay
             $cached = $this->readCachedResponse($chainNames, $request);
             if ($cached !== null) {
                 $model = $cached->model !== '' ? $cached->model : $request->model;
-                $this->logger->info('relay.cache.hit', [
+                $hitMeta = $this->cacheHitMeta();
+                $this->logger->info('relay.cache.hit', array_merge([
                     'model' => $model,
                     'provider' => $cached->provider,
                     'operation' => 'stream',
-                ]);
+                ], $hitMeta));
                 foreach ($this->replayCachedDeltas($cached) as $delta) {
                     yield $delta;
                 }
                 if ($trace !== null) {
-                    $trace->recordCacheHit($cached->provider, $model);
+                    $trace->recordCacheHit($cached->provider, $model, $hitMeta);
                     $trace->finishOk('cache', $cached->finishReason, null, $model);
                 }
                 $this->fireTraceHooks($trace);
@@ -1309,16 +1337,17 @@ final class Relay
             if ($cached !== null) {
                 $cachedResponse = $cached['response'];
                 $model = $cachedResponse->model !== '' ? $cachedResponse->model : $request->model;
+                $hitMeta = $this->cacheHitMeta();
                 if ($trace !== null) {
-                    $trace->recordCacheHit($cachedResponse->provider, $model);
+                    $trace->recordCacheHit($cachedResponse->provider, $model, $hitMeta);
                     $trace->finishOk('cache', $cachedResponse->finishReason, null, $model);
                 }
                 $this->fireTraceHooks($trace);
-                $this->logger->info('relay.cache.hit', [
+                $this->logger->info('relay.cache.hit', array_merge([
                     'model' => $model,
                     'provider' => $cachedResponse->provider,
                     'operation' => 'chat_json',
-                ]);
+                ], $hitMeta));
 
                 return $cached['data'];
             }

@@ -111,6 +111,14 @@ return [
     //     // 'chat_json' => true,            // v2.8.0: cache chatJson() (default off)
     //     // 'stream' => true,               // v2.8.0: cache/replay stream() (default off)
     //     // 'stream_replay_chunk_size' => 200,
+    //     // v2.17.0: semantic layer (exact lookup first, then embedding similarity):
+    //     // 'semantic' => [
+    //     //     'embedder' => ['name' => 'embedding', 'api_key' => env('EMBEDDING_API_KEY', ''), 'base_uri' => 'https://api.siliconflow.cn/v1', 'model' => 'BAAI/bge-m3'],
+    //     //     'vector_store' => ['type' => 'qdrant', 'base_uri' => 'http://127.0.0.1:6333', 'collection' => 'response_cache'],
+    //     //     'threshold' => 0.93,
+    //     //     'top_k' => 3,
+    //     //     'ttl' => 3600,
+    //     // ],
     // ],
 
     // Optional: JSON auto-repair for chatJson(). Locally cleans markdown fences,

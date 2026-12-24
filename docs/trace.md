@@ -88,6 +88,7 @@ $send = $ai->sendWithTrace($request);
 | `attempt_failed` | 一次尝试失败（含重试） | `provider`, `attempt`, `error`, `error_class`, `delay_ms` |
 | `attempt_ok` | 一次尝试成功 | `provider`, `attempt`, `duration_ms`（chat）/ `ttfb_ms`（stream），`usage_total_tokens` |
 | `fallback` | 整条链降级到下一个 provider | `from`, `to`（最后一个为 null）, `error` |
+| `cache_hit` | 响应缓存命中（精确或语义） | `provider`, `model`, `source`（`exact` / `semantic`；语义缓存命中时带 `similarity`） |
 
 终态字段：`status`（`ok` / `failed` / `running`）、`error`（失败时）、`providerUsed`、`finishReason`、`model`、`usage`。
 

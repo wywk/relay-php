@@ -67,7 +67,7 @@ final class CallTrace
      * - {type: attempt_failed, provider, attempt, error, error_class, delay_ms, ts}
      * - {type: fallback, from, to, error, ts}
      * - {type: context_trim, provider, attempt, round, messages_before, messages_after, ts}
-     * - {type: cache_hit, provider, model, ts}
+     * - {type: cache_hit, provider, model, source?, similarity?, ts}
      *
      * @var list<array<string, mixed>>
      */
@@ -270,14 +270,23 @@ final class CallTrace
      * The response came from the response cache instead of a provider call.
      * @internal called by Relay
      */
-    public function recordCacheHit(?string $provider, string $model): void
+    /**
+     * @param array<string, mixed> $meta extra fields such as source (exact|semantic) and similarity
+     */
+    public function recordCacheHit(?string $provider, string $model, array $meta = []): void
     {
-        $this->events[] = [
+        $event = [
             'type' => 'cache_hit',
             'provider' => $provider,
             'model' => $model,
             'ts' => microtime(true),
         ];
+        foreach ($meta as $key => $value) {
+            if (! isset($event[$key])) {
+                $event[$key] = $value;
+            }
+        }
+        $this->events[] = $event;
     }
 
     // ---- Convenience accessors ------------------------------------------------

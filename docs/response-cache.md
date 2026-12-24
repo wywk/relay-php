@@ -1,7 +1,7 @@
 # 对话级响应缓存（`ResponseCache`）
 
 > v2.2.0 新增；v2.8.0 扩展 `chatJson()` / `stream()` 回放与批量失效 · 零新增依赖（复用任意 `CacheStore`）
-> 相关：[guardrails.md](./guardrails.md)（命中跳过 Guard）、[observability.md](./observability.md)（`cache_hit` 事件）
+> 相关：[guardrails.md](./guardrails.md)（命中跳过 Guard）、[observability.md](./observability.md)（`cache_hit` 事件）、[semantic-response-cache.md](./semantic-response-cache.md)（v2.17.0 语义层）
 
 检索缓存（`CachedRetriever`）和语义缓存（`SemanticCachedRetriever`）都只缓存**检索结果**；同一个确定性提问反复进来（客服 FAQ、固定前缀的批处理、回归测试），每次仍会重新调一次模型、重新计费。`ResponseCache` 补的是这一层：**对 `Relay::chat()` 的最终回答做精确匹配缓存**，v2.8.0 起还支持可选开启的 `chatJson()` 结果缓存、`stream()` 增量回放与批量失效。
 
@@ -128,7 +128,7 @@ $cache->forget(['deepseek'], $request);    // 同时删除该请求的 chat 与 
 
 - **`batch()` 仍不走响应缓存**：异步链路没有接入缓存读写；`chat()` / `chatJson()` / `stream()`（开启对应开关后）各自覆盖。
 - **`chatJson()` 与 `stream()` 默认关闭**：不显式开启时行为与 v2.2 完全一致（只缓存 `chat()`）；`streamResponse()` / `AI::askStream()` / `AgentRunner::runStreamed()` 只在 `stream => true` 时受益。
-- **不做语义相似匹配**：精确匹配键，不做 embedding 相似问法合并（RAG 侧的 `SemanticCachedRetriever` 是独立能力）。
+- **本类不做语义相似匹配**：精确匹配键，不做 embedding 相似问法合并；需要相似问法复用请用 v2.17.0 的 [SemanticResponseCache](./semantic-response-cache.md) 包在本类外层（先精确、再语义；`chatJson()` 仍只走精确）。RAG 侧的 `SemanticCachedRetriever` 是独立的检索结果缓存。
 - **不做自动失效**：模型权重、prompt 模板、知识库内容变化不会自动驱逐旧条目——靠 TTL、换 `prefix` 或手动 `forget()`。
 - **含 `tool_calls` 的响应也会被缓存**：相同输入（temperature=0）会还原出相同的工具调用意图；如果你的工具带副作用，确认「重复同一调用」可接受，或对这类请求绕过缓存。缓存命中时 `finishReason` 仍为 `'tool_calls'`，Agent 循环会照常继续执行工具。
 
@@ -138,3 +138,5 @@ $cache->forget(['deepseek'], $request);    // 同时删除该请求的 chat 与 
 - [限流与预算护栏](./guardrails.md) — Guard 与缓存命中的关系
 - [离线示例](../examples/response-cache.php) — 第一次调用写缓存、第二次命中 zero spend、temperature=0.7 绕过
 - [离线示例（v2.8.0 扩展）](../examples/response-cache-ext.php) — chatJson 缓存、stream 回放、批量失效
+- [语义级响应缓存](./semantic-response-cache.md) — `SemanticResponseCache`：embedding 相似问法复用、scope 隔离、阈值/TTL/统计/fail-open
+- [离线示例（语义缓存）](../examples/semantic-response-cache.php) — 精确命中 / 语义命中 / scope 隔离 / 阈值未命中

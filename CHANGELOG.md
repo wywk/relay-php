@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.17.0] - 2026-12-24
+
+### Added — 语义级响应缓存（`SemanticResponseCache`）
+
+- **`Relay\Cache\SemanticResponseCache`**（实现新接口 `Relay\Contracts\ResponseCacheInterface`）：在现有精确 `ResponseCache` 外套一层 embedding + `VectorStore` 语义匹配：
+  - **先精确后语义**：`get()` 先委托精确缓存（命中 `source=exact`）；精确 miss 后提取最后一条纯文本 user 消息（非空、非多模态、非 tools 请求），embedding 后到 `VectorStore` 按 `threshold`（默认 0.93）/`top_k`（默认 3）检索。
+  - **严格 scope 隔离**：向量条目 payload 带 `namespace` 与 `scope_fp`；`scope_fp = sha256(规范化 JSON)` 覆盖 provider 链（顺序敏感）、model、temperature / max_tokens / response_format / extra / tools / tool_choice、system prompt、此前历史消息、`namespace`（默认取精确缓存 `prefix`）与 embedder `name()`；只有二者都匹配且未过期才算命中。
+  - **写入**：`put()` 同时写精确缓存与语义向量条目（稳定 id = `sha1(namespace|scope_fp|query)`，upsert 去重）；payload 存 `ResponsePayload::encode()` 的完整响应与 `expires_at`（TTL 默认 3600 秒，`null` = 不过期，过期在检索时惰性删除）。
+  - **安全边界**：温度策略继承精确缓存（默认仅显式 `temperature <= 0`）；默认跳过带 `tools` 的请求（`allow_tools => true` 可放开），含 `tool_calls` 的响应永不写入语义缓存；多模态 / 非 user 结尾 / 空消息跳过语义层；`chatJson()` 仍只走精确缓存；`stream()` 开启 `stream => true` 后共享同一套语义命中与回放。
+  - **fail-open 与观测**：embedding / 向量库 search-upsert / payload 解码异常全部捕获为 miss（`stats()['errors']++`，触发 `on_semantic_error`），不影响主流程；`stats()` 统计 `hits` / `exact_hits` / `misses` / `writes` / `errors`（可 `resetStats()`）；`lastHitInfo()` 暴露 `source` / `similarity`；支持 `on_semantic_hit` / `on_semantic_miss` / `on_semantic_error` 回调与可注入 `clock`。
+  - **失效**：`forget()` 同时删精确条目与对应向量条目；`forgetAll()` 默认只清精确缓存（避免误删共享向量库），`clear_semantic_on_forget_all => true` 或 `clearSemantic()` 可清空专用向量库；`forgetModel()` / `forgetChain()` 仅清精确条目（向量库无扫描能力，语义条目靠 TTL 过期）。
+- **`Relay\Cache\ResponsePayload`**：从 `ResponseCache` 抽出的共享响应编解码与规范化工具（`encode` / `decode` / `canonicalize`），精确缓存与语义缓存共用同一安全格式。
+- **`Relay\Contracts\ResponseCacheInterface`**：统一响应缓存契约；`ResponseCache` 实现并新增 `lastHitInfo()`（`['source' => 'exact']`）；`Relay::responseCache()` 参数放宽为接口，`RelayFactory` 的 `response_cache` 接受 `SemanticResponseCache` 实例或配置数组内嵌 `'semantic' => ['embedder' => EmbeddingProvider|配置数组, 'vector_store' => VectorStore|'memory'|配置数组, 'threshold', 'top_k', 'ttl', 'namespace', 'max_query_chars', 'allow_tools', 'clear_semantic_on_forget_all', 回调...]`。
+- **trace / 日志增强**：`CallTrace::recordCacheHit(?string $provider, string $model, array $meta = [])` 支持附加字段；语义命中时 `cache_hit` 事件带 `source=semantic` 与 `similarity`（精确命中 `source=exact`），日志 `relay.cache.hit` 上下文同步带 `source` / `similarity`；Guard 依旧在命中时跳过。
+- **示例与文档**：新增 `examples/semantic-response-cache.php`（离线：精确命中 → 换问法语义命中 → 不同 system prompt 的 scope 隔离 miss → 低于阈值 miss，双版本实跑一致）；新增 `docs/semantic-response-cache.md`（配置、命中流程、scope 隔离、安全边界、trace/统计/回调、fail-open/失效、生产建议与明确不做的事）；更新 `docs/response-cache.md`、`docs/configuration.md`、`docs/trace.md`、`config/relay.php`、中英 README 与 CHANGELOG。
+- **测试**：新增 `tests/SemanticResponseCacheTest.php`（8 用例 / 128 断言：Relay 端到端精确+语义命中/trace/log/Guard 跳过、完整 scope 隔离矩阵（chain/model/temperature/max_tokens/extra/system/history/tools/namespace/embedder）、阈值与 stats reset、TTL 过期与 forget/forgetAll/clearSemantic、embedder/向量库/损坏 payload fail-open、tools / tool_calls / 多模态 / 非 user / 空消息跳过、stream 语义回放与 chatJson 仅精确、RelayFactory 配置与校验）。全量 **827 tests / 4269 assertions，PHP 7.4 + 8.2 通过**（1 个既有 Redis 用例跳过）；文档链接 427 个 / 51 个 markdown 零失效；`composer validate` 通过。
+
 ## [2.16.2] - 2026-12-18
 
 ### Added — 一键生成 `.env` 并启动服务（`setup.php`）
